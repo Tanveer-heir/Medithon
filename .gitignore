@@ -1,4 +1,11 @@
+# Ignore data files
 *.csv
 data/*.jpg
 data/*.png
 data/*.json
+data/*.tsv
+
+# Ignore python cache files
+__pycache__/
+*.py[cod]
+*$py.class

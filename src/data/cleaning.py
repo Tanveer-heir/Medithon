@@ -68,6 +68,8 @@ def merging_indian_products():
     df1["substitutes"] = None
     df1["side_effects"] = None
     df1["uses"] = None
+    df1["medicine_desc"] = None
+    df1["side_effects_desc_if_any"] = None
     
     total_rows = df1.shape[0]
     processed = 0
@@ -84,6 +86,8 @@ def merging_indian_products():
                 df1.at[index, "substitutes"] = result["substitutes"]
                 df1.at[index, "side_effects"] = result["side_effects"]
                 df1.at[index, "uses"] = result["uses"]
+                df1.at[index, "medicine_desc"] = result["medicine_desc"]
+                df1.at[index, "side_effects_desc_if_any"] = result["side_effects_desc_if_any"]
             
             processed += 1
             print(f"Processed {processed}/{total_rows}")
@@ -92,5 +96,5 @@ def merging_indian_products():
 
 if __name__ == "__main__":
     merging_indian_products()
-    # df1 = pd.read_csv(r"src\data\main\indian_pharmaceutical_products_enhanced.csv")
-    # print(df1.iloc[1])
+    df1 = pd.read_csv(r"src\data\main\indian_pharmaceutical_products_enhanced.csv")
+    print(df1.iloc[1])
