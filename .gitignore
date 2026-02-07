@@ -4,6 +4,8 @@ data/*.jpg
 data/*.png
 data/*.json
 data/*.tsv
+data/*.xlsx
+data/*.xml
 
 # Ignore python cache files
 __pycache__/
