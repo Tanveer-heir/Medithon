@@ -8,6 +8,7 @@ data/*.xlsx
 data/*.xml
 data/*.parquet
 data/*.xsd
+data/*.txt
 
 # Ignore python cache files
 __pycache__/
@@ -19,3 +20,5 @@ src/data/other/keywords.txt
 src/data/other/drugbank_schema.xsd
 src/data/other/drugbank_name_view.tsv
 src/data/main/drugs_more.parquet
+src/data/main/db.parquet
+src/data/main/brand_names.txt
