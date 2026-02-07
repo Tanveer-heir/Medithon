@@ -1,0 +1,4 @@
+*.csv
+data/*.jpg
+data/*.png
+data/*.json
