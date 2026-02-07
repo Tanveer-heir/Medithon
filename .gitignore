@@ -22,3 +22,6 @@ src/data/other/drugbank_name_view.tsv
 src/data/main/drugs_more.parquet
 src/data/main/db.parquet
 src/data/main/brand_names.txt
+src/data/main/drug_knowledge.parquet
+src/data/main/drug_knowledge.jsonl
+src/data/main/llm_index/

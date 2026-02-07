@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+requests
+sentence-transformers
+faiss-cpu
+pyarrow
+pandas
+tqdm
