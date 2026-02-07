@@ -183,7 +183,7 @@ def recommend_drugs_exhaustive(
             filtered = filtered[[overlap_counts.get(int(d), 0) == 0 for d in filtered["drug_id"].tolist()]]
 
     drugs_index = get_drug_index(os.path.join(base_dir, "drugs.csv"))
-    interactions_index = get_interaction_index(os.path.join(base_dir, "d-d_filled.csv"))
+    interactions_index = get_interaction_index(os.path.join(base_dir, "drug-drug-interaction.csv"))
 
     safety_rows = []
     for _, row in filtered.iterrows():
@@ -195,7 +195,7 @@ def recommend_drugs_exhaustive(
             current_meds=current_meds,
             patient_flags=patient_flags,
             drugs_csv=os.path.join(base_dir, "drugs.csv"),
-            interactions_csv=os.path.join(base_dir, "d-d_filled.csv"),
+            interactions_csv=os.path.join(base_dir, "drug-drug-interaction.csv"),
             drugs_index=drugs_index,
             interactions_index=interactions_index,
         )

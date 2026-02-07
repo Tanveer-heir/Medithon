@@ -5,7 +5,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 BASE_DIR = os.path.join("src", "data", "main")
 DRUGS_CSV = os.path.join(BASE_DIR, "drugs.csv")
-INTERACTIONS_CSV = os.path.join(BASE_DIR, "d-d_filled.csv")
+INTERACTIONS_CSV = os.path.join(BASE_DIR, "drug-drug-interaction.csv")
 
 _DRUG_CACHE: Dict[str, Dict[str, "DrugRecord"]] = {}
 _INTERACTION_CACHE: Dict[str, Dict[Tuple[str, str], "InteractionRecord"]] = {}
