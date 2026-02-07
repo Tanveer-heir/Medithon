@@ -16,18 +16,7 @@ COLUMNS = [
     "mechanism-of-action",
     "pharmacodynamics",
     "food-interaction",
-    "drug-interaction_name",
     "drug-interaction_description",
-    "gene-name",
-    "general-function",
-    "specific-function",
-    "cellular-location",
-    "enzyme_name",
-    "enzyme_action",
-    "inhibition-strength",
-    "transporter_name",
-    "transporter_action",
-    "fda-label",
 ]
 
 

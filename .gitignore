@@ -25,3 +25,7 @@ src/data/main/brand_names.txt
 src/data/main/drug_knowledge.parquet
 src/data/main/drug_knowledge.jsonl
 src/data/main/llm_index/
+
+# Ignore node_modules
+node_modules/
+src/data/main/db.parquet.bak

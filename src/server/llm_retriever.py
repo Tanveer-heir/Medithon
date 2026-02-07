@@ -1,23 +1,23 @@
-import argparse
 import json
 from pathlib import Path
 from typing import Dict, List
 
 import faiss
 import numpy as np
-import requests
+from sentence_transformers import SentenceTransformer
+import torch
 
 DEFAULT_INDEX_DIR = Path("src/data/main/llm_index")
-DEFAULT_EMBED_MODEL = "nomic-embed-text"
-DEFAULT_BASE_URL = "http://localhost:11434"
+DEFAULT_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
+DEFAULT_ST_THREADS = 8
 
 
-def _embed_query(text: str, model: str, base_url: str) -> List[float]:
-    payload = {"model": model, "prompt": text}
-    response = requests.post(f"{base_url}/api/embeddings", json=payload, timeout=120)
-    response.raise_for_status()
-    data = response.json()
-    return data.get("embedding", [])
+def _load_st_model(model_name: str, threads: int) -> SentenceTransformer:
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cpu" and threads > 0:
+        torch.set_num_threads(threads)
+        torch.set_num_interop_threads(threads)
+    return SentenceTransformer(model_name, device=device)
 
 
 def load_index(index_dir: Path = DEFAULT_INDEX_DIR) -> faiss.Index:
@@ -46,12 +46,14 @@ def search(
     k: int = 5,
     index_dir: Path = DEFAULT_INDEX_DIR,
     embed_model: str = DEFAULT_EMBED_MODEL,
-    base_url: str = DEFAULT_BASE_URL,
+    st_threads: int = DEFAULT_ST_THREADS,
+    combine_best_drug: bool = True,
 ) -> List[Dict[str, object]]:
     index = load_index(index_dir)
     metadata = load_metadata(index_dir)
-    embedding = _embed_query(query, embed_model, base_url)
-    if not embedding:
+    st_model = _load_st_model(embed_model, st_threads)
+    embedding = st_model.encode(query, convert_to_numpy=True)
+    if embedding is None or len(embedding) == 0:
         return []
 
     vector = np.array([embedding], dtype="float32")
@@ -63,25 +65,51 @@ def search(
             continue
         item = metadata[idx]
         results.append({"score": float(score), **item})
-    return results
+
+    if not results or not combine_best_drug:
+        return results
+
+    best = results[0]
+    best_meta = best.get("meta", {})
+    best_drug_id = best_meta.get("drug_id")
+    if not best_drug_id:
+        return results
+
+    chunks: List[Dict[str, object]] = []
+    for item in metadata:
+        meta = item.get("meta", {})
+        if meta.get("drug_id") == best_drug_id:
+            chunks.append(item)
+
+    def _chunk_key(entry: Dict[str, object]) -> int:
+        meta = entry.get("meta", {})
+        return int(meta.get("chunk_index", 0))
+
+    chunks = sorted(chunks, key=_chunk_key)
+    combined_text = "\n\n".join(entry.get("text", "") for entry in chunks if entry.get("text"))
+
+    combined = {
+        "score": best.get("score"),
+        "text": combined_text,
+        "meta": {**best_meta, "chunk_count": len(chunks)},
+        "chunks": chunks,
+    }
+    return [combined]
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Search FAISS index with embeddings")
-    parser.add_argument("--query", default="What is azithromycin used for?")
-    parser.add_argument("--k", type=int, default=3)
-    parser.add_argument("--index-dir", default=str(DEFAULT_INDEX_DIR))
-    parser.add_argument("--embed-model", default=DEFAULT_EMBED_MODEL)
-    parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
-    args = parser.parse_args()
-
-    hits = search(
-        args.query,
-        k=args.k,
-        index_dir=Path(args.index_dir),
-        embed_model=args.embed_model,
-        base_url=args.base_url,
+def run_retriever(
+    query: str = "What is azithromycin used for?",
+    k: int = 3,
+    index_dir: Path = DEFAULT_INDEX_DIR,
+    embed_model: str = DEFAULT_EMBED_MODEL,
+    st_threads: int = DEFAULT_ST_THREADS,
+    combine_best_drug: bool = True,
+) -> List[Dict[str, object]]:
+    return search(
+        query,
+        k=k,
+        index_dir=index_dir,
+        embed_model=embed_model,
+        st_threads=st_threads,
+        combine_best_drug=combine_best_drug,
     )
-    for hit in hits:
-        meta = hit.get("meta", {})
-        print(f"score={hit['score']:.4f} | {meta.get('brand_name')} | {meta.get('drug_name')}")

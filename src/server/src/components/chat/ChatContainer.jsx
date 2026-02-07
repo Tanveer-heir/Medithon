@@ -1,0 +1,72 @@
+import { useState, useRef, useEffect } from 'react'
+import ChatMessage from './ChatMessage'
+import ChatInput from './ChatInput'
+
+/**
+ * Right-panel chatbot UI: soft container, scrollable messages, fixed input. UI-only; simulated responses.
+ */
+export default function ChatContainer() {
+  const [messages, setMessages] = useState([])
+  const [isTyping, setIsTyping] = useState(false)
+  const scrollRef = useRef(null)
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
+  }, [messages])
+
+  const handleSend = (text) => {
+    const userMessage = { id: Date.now(), role: 'user', content: text }
+    setMessages((prev) => [...prev, userMessage])
+    setIsTyping(true)
+
+    const delay = 800 + Math.random() * 400
+    setTimeout(() => {
+      const simulatedReply = 'This is a simulated response. Connect your backend to replace this message.'
+      const modelMessage = { id: Date.now() + 1, role: 'model', content: simulatedReply }
+      setMessages((prev) => [...prev, modelMessage])
+      setIsTyping(false)
+    }, delay)
+  }
+
+  return (
+    <div
+      className="flex flex-col flex-1 min-h-0 min-w-0 max-w-full m-4 rounded-3xl overflow-hidden bg-dark-bg shadow-[0_4px_24px_rgba(0,0,0,0.12),0_2px_8px_rgba(0,0,0,0.06),inset_0_1px_0_rgba(255,255,255,0.04)]"
+      aria-label="Chat panel"
+    >
+      {/* Header: soft surface, no border */}
+      <div className="flex-shrink-0 px-6 py-3.5 rounded-t-3xl bg-dark-surface/50">
+        <h3 className="text-sm font-medium text-slate-400 tracking-tight">YourPharma Assistant</h3>
+      </div>
+
+      {/* Message area: recessed surface via subtle inset shadow, no borders */}
+      <div
+        ref={scrollRef}
+        className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-4 flex flex-col bg-dark-bg/50 shadow-[inset_0_2px_10px_rgba(0,0,0,0.08)]"
+        aria-label="Chat messages"
+      >
+        {messages.length === 0 && (
+          <div className="flex flex-1 min-h-0 items-center justify-center py-12">
+            <p className="text-sm text-slate-500 text-center max-w-[240px] leading-relaxed">
+              Ask a question to get started.
+            </p>
+          </div>
+        )}
+        {messages.length > 0 && messages.map((msg) => (
+          <ChatMessage key={msg.id} role={msg.role} content={msg.content} />
+        ))}
+        {isTyping && (
+          <div className="flex justify-start">
+            <div className="rounded-2xl px-4 py-2.5 bg-dark-surface text-slate-500 text-sm shadow-[0_2px_10px_rgba(0,0,0,0.1),0_1px_4px_rgba(0,0,0,0.06)]">
+              Typing...
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Input area: floating dock, no hard separator */}
+      <div className="flex-shrink-0 px-4 pb-4 pt-3">
+        <ChatInput onSend={handleSend} disabled={isTyping} />
+      </div>
+    </div>
+  )
+}

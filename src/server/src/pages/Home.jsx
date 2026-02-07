@@ -1,0 +1,78 @@
+import { useState, useRef } from 'react'
+import Header from '../components/Header'
+import SearchBar from '../components/SearchBar'
+import PatientCard from '../components/PatientCard'
+import ChatContainer from '../components/chat/ChatContainer'
+import GlowAccent from '../components/GlowAccent'
+import SegmentedToggle from '../components/SegmentedToggle'
+
+/**
+ * YourPharma landing layout: header, global search, two-column body.
+ * Card on LEFT; right section for visual balance. Gradient + noise + medical pattern.
+ */
+export default function Home() {
+  const [detailsView, setDetailsView] = useState('patient')
+  const patientCardRef = useRef(null)
+
+  return (
+    <div className="min-h-screen flex flex-col bg-dark-bg bg-dark-gradient relative">
+      {/* Background: z-0 */}
+      <div className="fixed inset-0 noise-overlay z-0" aria-hidden="true" />
+      <div className="pattern-layer fixed inset-0 z-0 opacity-[0.045]" aria-hidden="true">
+        <svg className="w-full h-full text-slate-500" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern id="pills" x="0" y="0" width="120" height="80" patternUnits="userSpaceOnUse">
+              <ellipse cx="30" cy="40" rx="18" ry="8" fill="currentColor" />
+              <ellipse cx="90" cy="35" rx="14" ry="6" fill="currentColor" />
+            </pattern>
+            <pattern id="ecg" x="0" y="0" width="200" height="100" patternUnits="userSpaceOnUse">
+              <path d="M0 50 L40 50 L50 30 L60 70 L70 50 L200 50" stroke="currentColor" strokeWidth="0.5" fill="none" />
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#pills)" />
+          <rect width="100%" height="40%" y="60%" fill="url(#ecg)" />
+        </svg>
+      </div>
+
+      {/* Glow layers at root: z-10, fixed, not inside clipped containers */}
+      <GlowAccent variant="card" className="fixed left-0 top-0 w-[55%] h-[75%] max-w-[600px]" />
+      <GlowAccent variant="chat" className="fixed right-0 top-0 w-[55%] h-[60%] max-w-[600px]" />
+      <GlowAccent variant="ambient" className="fixed left-0 top-0 w-[40%] h-[40%]" />
+
+      {/* UI: z-20 */}
+      <div className="relative z-20 flex flex-col min-h-screen">
+        <Header />
+        <SearchBar />
+
+        {/* Main body: left half = card centered at geometric midpoint; right half = chatbot */}
+        <main className="flex-1 flex w-full min-h-0 overflow-visible relative z-20">
+          {/* Left half: card at geometric midpoint, vertically centered */}
+          <div className="w-full sm:w-1/2 sm:min-w-0 sm:flex-shrink-0 flex items-center justify-center py-4 sm:py-6 overflow-visible relative">
+            <div className="absolute inset-0 bg-gradient-to-r from-transparent via-dark-bg/30 to-transparent pointer-events-none" aria-hidden="true" />
+            <div className="relative z-10 w-full max-w-md px-4 sm:px-0 flex flex-col items-stretch gap-1.5">
+              <div className="-mt-10">
+                <SegmentedToggle value={detailsView} onChange={setDetailsView} />
+              </div>
+              <PatientCard ref={patientCardRef} />
+              {detailsView === 'patient' && (
+                <div className="mt-3 w-full">
+                  <button
+                    type="button"
+                    onClick={() => patientCardRef.current?.resetForm?.()}
+                    className="w-full py-3 rounded-2xl bg-accent-teal text-white text-sm font-medium text-center shadow-[0_1px_0_rgba(255,255,255,0.08),0_4px_16px_rgba(0,0,0,0.12)] hover:bg-accent-emerald hover:shadow-[0_1px_0_rgba(255,255,255,0.1),0_6px_20px_rgba(0,0,0,0.16)] active:shadow-[inset_0_1px_2px_rgba(0,0,0,0.2),0_2px_8px_rgba(0,0,0,0.08)] transition-[box-shadow,background-color] duration-300 ease-in-out focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-teal/25 focus-visible:ring-offset-2 focus-visible:ring-offset-dark-bg"
+                  >
+                    Submit
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+          {/* Right half: chatbot panel, padded from viewport right edge */}
+          <div className="hidden sm:flex flex-1 min-w-0 min-h-0 flex-col relative pr-4 overflow-hidden">
+            <ChatContainer />
+          </div>
+        </main>
+      </div>
+    </div>
+  )
+}

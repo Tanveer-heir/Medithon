@@ -1,22 +1,21 @@
-import argparse
 import json
 import time
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import faiss
 import pandas as pd
 import numpy as np
 import pyarrow.dataset as ds
-import requests
 from tqdm.auto import tqdm
 
 DEFAULT_DRUGS_CSV = Path("src/data/main/drugs.csv")
 DEFAULT_DB_PARQUET = Path("src/data/main/db.parquet")
 DEFAULT_INDEX_DIR = Path("src/data/main/llm_index")
-DEFAULT_EMBED_MODEL = "nomic-embed-text"
-DEFAULT_BASE_URL = "http://localhost:11434"
+DEFAULT_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 DEFAULT_DOC_MODE = "full"
+DEFAULT_ST_BATCH_SIZE = 64
+DEFAULT_ST_THREADS = 8
 
 
 def _basic_normalize(text: str) -> str:
@@ -57,12 +56,7 @@ def _fetch_drugbank_rows(
     selected_cols = list(dict.fromkeys(id_cols + selected_cols))
 
     results: Dict[str, dict] = {}
-    for batch in tqdm(
-        _iter_batches(ids, batch_size),
-        desc="DrugBank lookup",
-        leave=False,
-        unit="batch",
-    ):
+    for batch in tqdm(_iter_batches(ids, batch_size), desc="DrugBank lookup", unit="batch", leave=False):
         expr = None
         for col in id_cols:
             clause = ds.field(col).isin(batch)
@@ -90,7 +84,7 @@ def _build_drugbank_cache(dataset: ds.Dataset, columns: List[str]) -> Dict[str, 
     selected_cols = list(dict.fromkeys(id_cols + selected_cols))
 
     cache: Dict[str, dict] = {}
-    for batch in tqdm(dataset.to_batches(columns=selected_cols), desc="DrugBank cache", unit="batch"):
+    for batch in tqdm(dataset.to_batches(columns=selected_cols), desc="DrugBank cache", unit="batch", leave=False):
         df = batch.to_pandas()
         if df.empty:
             continue
@@ -103,17 +97,20 @@ def _build_drugbank_cache(dataset: ds.Dataset, columns: List[str]) -> Dict[str, 
     return cache
 
 
-def _embed_text(
-    text: str,
-    model: str,
-    base_url: str,
-    session: requests.Session,
-) -> List[float]:
-    payload = {"model": model, "prompt": text}
-    response = session.post(f"{base_url}/api/embeddings", json=payload, timeout=120)
-    response.raise_for_status()
-    data = response.json()
-    return data.get("embedding", [])
+def _load_st_model(model_name: str, threads: int):
+    from sentence_transformers import SentenceTransformer
+
+    try:
+        import torch
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        if device == "cpu" and threads > 0:
+            torch.set_num_threads(threads)
+            torch.set_num_interop_threads(threads)
+    except Exception:
+        device = "cpu"
+
+    return SentenceTransformer(model_name, device=device), device
 
 
 def _format_doc_full(row: dict, db_row: Optional[dict]) -> str:
@@ -206,12 +203,13 @@ def _split_text(text: str, max_chars: int) -> List[str]:
     return chunks
 
 
+
+
 def build_index(
     drugs_csv: Path,
     db_parquet: Path,
     index_dir: Path,
     embed_model: str,
-    base_url: str,
     max_rows: Optional[int],
     chunk_size: int,
     db_batch_size: int,
@@ -220,19 +218,16 @@ def build_index(
     doc_mode: str,
     sample_rate: float,
     chunk_chars: int,
+    st_batch_size: int,
+    st_threads: int,
 ) -> None:
     index_dir.mkdir(parents=True, exist_ok=True)
     index_path = index_dir / "index.faiss"
     meta_path = index_dir / "metadata.jsonl"
 
-    print("[index] Starting index build")
-    print(f"[index] drugs_csv={drugs_csv}")
-    print(f"[index] db_parquet={db_parquet}")
-    print(f"[index] index_dir={index_dir}")
+    print("[index] start")
     print(f"[index] embed_model={embed_model}")
-    print(f"[index] base_url={base_url}")
-    print(f"[index] max_rows={max_rows} chunk_size={chunk_size} db_batch_size={db_batch_size}")
-    print(f"[index] doc_mode={doc_mode} skip_db={skip_db} db_cache={use_db_cache} chunk_chars={chunk_chars}")
+
 
     dataset = None if skip_db else ds.dataset(db_parquet, format="parquet")
     db_columns = [
@@ -253,18 +248,20 @@ def build_index(
     chunk_index = 0
     index = None
     meta_file = meta_path.open("w", encoding="utf-8")
+    total_source_rows = len(pd.read_csv(drugs_csv, low_memory=False))
+    total_chunks = (total_source_rows + chunk_size - 1) // chunk_size
+    print(f"[index] total_source_rows={total_source_rows} total_chunks={total_chunks}")
+
     row_iter = pd.read_csv(drugs_csv, low_memory=False, chunksize=chunk_size)
-    session = requests.Session()
-    last_log = time.time()
+    st_model, st_device = _load_st_model(embed_model, st_threads)
+    print(f"[index] device={st_device}")
 
     db_cache: Optional[Dict[str, dict]] = None
     if not skip_db and use_db_cache and dataset is not None:
-        print("[index] Building DrugBank cache...")
         db_cache = _build_drugbank_cache(dataset, db_columns)
-        print(f"[index] DrugBank cache size={len(db_cache)}")
 
     try:
-        for chunk in tqdm(row_iter, desc="Reading chunks", unit="chunk"):
+        for chunk in row_iter:
             chunk_index += 1
             if chunk.empty:
                 continue
@@ -285,29 +282,18 @@ def build_index(
             )
             ids = [x for x in ids if x]
             ids = list(dict.fromkeys(ids))
-            print(
-                f"[index] chunk={chunk_index} rows={len(chunk)} ids={len(ids)} total_indexed={total_rows}"
-            )
             db_map = {}
             if not skip_db and db_cache is None and dataset is not None:
-                db_start = time.time()
                 db_map = _fetch_drugbank_rows(dataset, ids, db_columns, db_batch_size)
-                print(
-                    f"[index] chunk={chunk_index} drugbank_hits={len(db_map)} db_time_s={time.time() - db_start:.2f}"
-                )
 
             if sample_rate < 1.0:
                 chunk = chunk.sample(frac=sample_rate, random_state=42)
 
             rows = chunk.to_dict(orient="records")
-            row_bar = tqdm(rows, desc="Embedding docs", leave=False, unit="doc")
-            row_bar.set_postfix(
-                chunk_rows=len(rows),
-                db_ids=len(ids),
-                db_hits=len(db_map),
-                total_indexed=total_rows,
-            )
-            for row in row_bar:
+            print(f"[index] chunk={chunk_index}/{total_chunks} docs={len(rows)}")
+            prep_start = time.time()
+            docs: List[Tuple[str, dict]] = []
+            for row in tqdm(rows, desc=f"Chunk {chunk_index}", unit="doc", leave=True):
                 drugbank_id = str(row.get("drugbank_id", "")).strip()
                 db_row = None
                 if db_cache is not None:
@@ -322,16 +308,7 @@ def build_index(
                     continue
 
                 chunks = _split_text(text, chunk_chars)
-                for chunk_index, chunk_text in enumerate(chunks):
-                    embedding = _embed_text(chunk_text, embed_model, base_url, session)
-                    if not embedding:
-                        continue
-
-                    vector = np.array([embedding], dtype="float32")
-                    if index is None:
-                        index = faiss.IndexFlatL2(len(embedding))
-                    index.add(vector)
-
+                for doc_chunk_index, chunk_text in enumerate(chunks):
                     meta = {
                         "drug_id": str(row.get("drug_id", "")),
                         "brand_name": row.get("brand_name", ""),
@@ -340,15 +317,40 @@ def build_index(
                         "therapeutic_class": row.get("therapeutic_class", ""),
                         "drugbank_id": row.get("drugbank_id", ""),
                         "normalized_name": _basic_normalize(row.get("normalized_name", "")),
-                        "chunk_index": chunk_index,
+                        "chunk_index": doc_chunk_index,
                         "chunk_count": len(chunks),
                     }
+                    docs.append((chunk_text, meta))
+            prep_s = time.time() - prep_start
+            print(f"[index] chunk={chunk_index} prep_s={prep_s:.2f} docs={len(docs)}")
+
+            if docs:
+                embed_start = time.time()
+                texts = [doc[0] for doc in docs]
+                embeddings = st_model.encode(
+                    texts,
+                    batch_size=st_batch_size,
+                    convert_to_numpy=True,
+                    show_progress_bar=True,
+                )
+                embed_s = time.time() - embed_start
+                print(f"[index] chunk={chunk_index} embed_s={embed_s:.2f}")
+
+                write_start = time.time()
+                for embedding, (text, meta) in zip(embeddings, docs):
+                    vector = np.array([embedding], dtype="float32")
+                    if index is None:
+                        index = faiss.IndexFlatL2(len(embedding))
+                    index.add(vector)
+
                     meta_file.write(
-                        json.dumps({"text": chunk_text, "meta": meta}, ensure_ascii=True)
+                        json.dumps({"text": text, "meta": meta}, ensure_ascii=True)
                         + "\n"
                     )
                     total_rows += 1
-            row_bar.close()
+                write_s = time.time() - write_start
+                print(f"[index] chunk={chunk_index} write_s={write_s:.2f}")
+            
     finally:
         meta_file.close()
 
@@ -356,41 +358,40 @@ def build_index(
         raise ValueError("No embeddings created. Check input data.")
 
     faiss.write_index(index, str(index_path))
-    print(f"[index] Wrote {total_rows} rows to {index_dir}")
+    print(f"[index] done total_rows={total_rows}")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Build FAISS index from drugs.csv + db.parquet")
-    parser.add_argument("--drugs", default=str(DEFAULT_DRUGS_CSV))
-    parser.add_argument("--db-parquet", default=str(DEFAULT_DB_PARQUET))
-    parser.add_argument("--index-dir", default=str(DEFAULT_INDEX_DIR))
-    parser.add_argument("--embed-model", default=DEFAULT_EMBED_MODEL)
-    parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
-    parser.add_argument("--max-rows", type=int, default=5) # 20000
-    parser.add_argument("--chunk-size", type=int, default=500)
-    parser.add_argument("--db-batch-size", type=int, default=200)
-    parser.add_argument("--db-cache", action="store_true", help="Load DrugBank into memory once", default=True)
-    parser.add_argument("--skip-drugbank", action="store_true", help="Skip DrugBank lookup entirely")
-    parser.add_argument("--doc-mode", choices=["minimal", "full"], default=DEFAULT_DOC_MODE)
-    parser.add_argument("--sample-rate", type=float, default=1.0)
-    parser.add_argument("--chunk-chars", type=int, default=1200)
-    args = parser.parse_args()
-
+def run_indexer(
+    drugs_csv: Path = DEFAULT_DRUGS_CSV,
+    db_parquet: Path = DEFAULT_DB_PARQUET,
+    index_dir: Path = DEFAULT_INDEX_DIR,
+    embed_model: str = DEFAULT_EMBED_MODEL,
+    max_rows: Optional[int] = 20000,
+    chunk_size: int = 500,
+    db_batch_size: int = 200,
+    use_db_cache: bool = True,
+    skip_db: bool = False,
+    doc_mode: str = DEFAULT_DOC_MODE,
+    sample_rate: float = 1.0,
+    chunk_chars: int = 5000,
+    st_batch_size: int = DEFAULT_ST_BATCH_SIZE,
+    st_threads: int = DEFAULT_ST_THREADS,
+) -> None:
     build_index(
-        Path(args.drugs),
-        Path(args.db_parquet),
-        Path(args.index_dir),
-        args.embed_model,
-        args.base_url,
-        args.max_rows,
-        args.chunk_size,
-        args.db_batch_size,
-        args.db_cache,
-        args.skip_drugbank,
-        args.doc_mode,
-        args.sample_rate,
-        args.chunk_chars,
+        Path(drugs_csv),
+        Path(db_parquet),
+        Path(index_dir),
+        embed_model,
+        max_rows,
+        chunk_size,
+        db_batch_size,
+        use_db_cache,
+        skip_db,
+        doc_mode,
+        sample_rate,
+        chunk_chars,
+        st_batch_size,
+        st_threads,
     )
 
-if __name__ == "__main__":
-    main()
+run_indexer()
