@@ -1,6 +1,8 @@
 from typing import Any, Dict, List, Optional
 import json
 import re
+import sys
+import os
 from pathlib import Path
 from dataclasses import dataclass, field
 
@@ -8,8 +10,13 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from src.data.recommendation import recommend_drugs_exhaustive
-from src.data.main.search import get_drug_info
+# Add current directory to path for imports
+current_dir = os.path.dirname(os.path.abspath(__file__))
+parent_dir = os.path.dirname(current_dir)
+sys.path.insert(0, parent_dir)
+
+from data.recommendation import recommend_drugs_exhaustive
+from data.main.search import get_drug_info
 
 # Load data
 DRUGS_DF = pd.read_csv('src/data/main/drugs.csv')
@@ -145,11 +152,22 @@ def resolve_product_with_aliases(product_name: str) -> Optional[str]:
         # Multiple candidates - return the first one (could be disambiguated later)
         return candidates[0]
     
-    # Partial match - find brands that start with the query
+    # Partial match - find brands that contain the query or vice versa
+    best_match = None
+    best_score = 0
+    
     for norm_brand, full_brands in PRODUCT_ALIAS_MAP.items():
-        if norm_brand.startswith(query_norm) or query_norm.startswith(norm_brand):
-            # Return the first matching full brand
-            return full_brands[0]
+        # Check if query is contained in brand or brand is contained in query
+        if query_norm in norm_brand or norm_brand in query_norm:
+            # Prefer exact prefix/suffix matches
+            if norm_brand.startswith(query_norm) or query_norm.startswith(norm_brand):
+                score = len(query_norm) / len(norm_brand) if len(norm_brand) > len(query_norm) else len(norm_brand) / len(query_norm)
+                if score > best_score:
+                    best_score = score
+                    best_match = full_brands[0]
+    
+    if best_match:
+        return best_match
     
     return None
 
@@ -157,19 +175,37 @@ def resolve_product_with_aliases(product_name: str) -> Optional[str]:
 def resolve_entity(text: str) -> Optional[Dict[str, str]]:
     text_lower = text.lower()
     
-    # Check for product names first (brand names) with alias support
-    resolved_brand = resolve_product_with_aliases(text)
-    if resolved_brand:
+    # First, try to extract product names from the text using pattern matching
+    # Look for common product name patterns: "Brand Dosage Form" or "Brand-Modifier Dosage Form"
+    words = text.split()
+    potential_products = []
+    
+    # Try different combinations to find product names
+    for i in range(len(words)):
+        for j in range(i+1, min(i+5, len(words)+1)):  # Try up to 4-word combinations
+            candidate = ' '.join(words[i:j])
+            resolved_brand = resolve_product_with_aliases(candidate)
+            if resolved_brand:
+                potential_products.append((candidate, resolved_brand))
+    
+    # If we found potential products, use the longest match
+    if potential_products:
+        # Sort by length of candidate (prefer longer matches)
+        potential_products.sort(key=lambda x: len(x[0]), reverse=True)
+        best_candidate, resolved_brand = potential_products[0]
+        
         # Find the row for this brand to get the ID
         for _, row in DRUGS_DF.iterrows():
             if str(row.get('brand_name', '')).lower() == resolved_brand.lower():
                 return {"type": "PRODUCT", "name": resolved_brand, "id": str(row.name)}
     
-    # Check for drug names (ingredients)
+    # Check for drug names (ingredients) - look for exact matches
     for _, row in DRUGS_DF.iterrows():
         ingredient = str(row.get('primary_ingredient', '')).lower()
         if ingredient and ingredient in text_lower:
-            return {"type": "DRUG", "name": ingredient, "id": str(row.name)}
+            # Make sure it's a whole word match
+            if re.search(r'\b' + re.escape(ingredient) + r'\b', text_lower):
+                return {"type": "DRUG", "name": ingredient, "id": str(row.name)}
     
     # Check for drug classes
     class_keywords = {

@@ -18,8 +18,12 @@ export default function Home() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [searchResult, setSearchResult] = useState(null)
   const [searchError, setSearchError] = useState('')
+  const [multiDrugResults, setMultiDrugResults] = useState([])
+  const [isMultiDrugSearch, setIsMultiDrugSearch] = useState(false)
   const patientCardRef = useRef(null)
   const drugDetailsRef = useRef(null)
+  const multiDrugTimeoutRef = useRef(null)
+  const multiDrugResultsRef = useRef([])
 
   const handleGetRecommendations = useCallback(async (formData) => {
     console.log('handleGetRecommendations called with:', formData)
@@ -97,10 +101,19 @@ export default function Home() {
 
     const baseUrl = import.meta.env.VITE_API_BASE_URL || '/api'
 
-    setIsSubmitting(true)
-    setSearchError('')
-    setSearchResult(null)
-    setRecommendations([]) // Clear any existing recommendations
+    // Check if this might be part of a multi-drug search
+    const isPartOfMultiSearch = isSubmitting || multiDrugResults.length > 0
+
+    if (!isPartOfMultiSearch) {
+      // Start new search
+      setIsSubmitting(true)
+      setSearchError('')
+      setSearchResult(null)
+      setRecommendations([])
+      setMultiDrugResults([])
+      multiDrugResultsRef.current = []
+      setIsMultiDrugSearch(false)
+    }
 
     try {
       console.log('Making fetch request to:', `${baseUrl}/drug/search`)
@@ -156,97 +169,133 @@ export default function Home() {
         interactions: data.interactions || []
       }
 
-      setSearchResult(transformedDrug)
-      setRecommendations([transformedDrug]) // Set as single-item array for DrugDetails
-      // Automatically navigate to medicine details
-      setDetailsView('medicine')
+      if (isPartOfMultiSearch) {
+        // Accumulate multi-drug results
+        const newResults = [...multiDrugResultsRef.current, transformedDrug]
+        multiDrugResultsRef.current = newResults
+        setMultiDrugResults(newResults)
+        setIsMultiDrugSearch(true)
+
+        // Clear the timeout if it exists
+        if (multiDrugTimeoutRef.current) {
+          clearTimeout(multiDrugTimeoutRef.current)
+        }
+
+        // Set a timeout to finalize multi-drug search after a delay
+        multiDrugTimeoutRef.current = setTimeout(() => {
+          setRecommendations(multiDrugResultsRef.current)
+          setSearchResult(multiDrugResultsRef.current[0]) // Show first result in details
+          setDetailsView('medicine')
+          setIsSubmitting(false)
+          setIsMultiDrugSearch(false)
+          setMultiDrugResults([])
+          multiDrugResultsRef.current = []
+        }, 3000) // 3 second delay to allow all results to accumulate
+
+      } else {
+        // Single drug search
+        setSearchResult(transformedDrug)
+        setRecommendations([transformedDrug])
+        setDetailsView('medicine')
+      }
+
     } catch (err) {
       console.log('Error in drug search:', err)
       setSearchError(err instanceof Error ? err.message : 'Failed to search for drug.')
+      if (!isPartOfMultiSearch) {
+        setIsSubmitting(false)
+      }
     } finally {
-      setIsSubmitting(false)
+      if (!isPartOfMultiSearch) {
+        setIsSubmitting(false)
+      }
     }
-  }, [])
+  }, [isSubmitting, multiDrugResults])
 
   return (
     <div className="min-h-screen flex flex-col bg-dark-bg bg-dark-gradient relative">
       {/* Background: z-0 */}
       <div className="fixed inset-0 noise-overlay z-0" aria-hidden="true" />
-      <div className="pattern-layer fixed inset-0 z-0 opacity-[0.045]" aria-hidden="true">
-        <svg className="w-full h-full text-slate-500" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <pattern id="pills" x="0" y="0" width="120" height="80" patternUnits="userSpaceOnUse">
-              <ellipse cx="30" cy="40" rx="18" ry="8" fill="currentColor" />
-              <ellipse cx="90" cy="35" rx="14" ry="6" fill="currentColor" />
-            </pattern>
-            <pattern id="ecg" x="0" y="0" width="200" height="100" patternUnits="userSpaceOnUse">
-              <path d="M0 50 L40 50 L50 30 L60 70 L70 50 L200 50" stroke="currentColor" strokeWidth="0.5" fill="none" />
-            </pattern>
-          </defs>
-          <rect width="100%" height="100%" fill="url(#pills)" />
-          <rect width="100%" height="40%" y="60%" fill="url(#ecg)" />
-        </svg>
+      
+      {/* Professional gradient background */}
+      <div className="fixed inset-0 z-0 opacity-20" aria-hidden="true">
+        <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900" />
+        <div className="absolute inset-0 bg-gradient-to-tr from-cyan-900/10 via-transparent to-teal-900/10" />
+        <div className="absolute inset-0 bg-gradient-to-bl from-transparent via-cyan-500/5 to-transparent" />
       </div>
 
-      {/* Glow layers at root: z-10, fixed, not inside clipped containers */}
-      <GlowAccent variant="card" className="fixed left-0 top-0 w-[55%] h-[75%] max-w-[600px]" />
-      <GlowAccent variant="chat" className="fixed right-0 top-0 w-[55%] h-[60%] max-w-[600px]" />
-      <GlowAccent variant="ambient" className="fixed left-0 top-0 w-[40%] h-[40%]" />
+      {/* Subtle glow accents */}
+      <GlowAccent variant="card" className="fixed left-0 top-0 w-[45%] h-[65%] max-w-[500px] opacity-60" />
+      <GlowAccent variant="chat" className="fixed right-0 top-0 w-[45%] h-[55%] max-w-[500px] opacity-60" />
 
-      {/* UI: z-20 */}
-      <div className="relative z-20 flex flex-col min-h-screen">
+      {/* Main UI: z-20 */}
+      <div className="relative z-20 flex flex-col h-full">
         <Header />
-        <SearchBar onSearch={handleDrugSearch} />
+        
+        {/* Main content area - structured and professional */}
+        <div className="flex-1 flex flex-col min-h-0">
+          {/* Search section */}
+          <div className="flex-shrink-0 px-6 py-8">
+            <SearchBar onSearch={handleDrugSearch} />
+          </div>
 
-        {/* Main body: left half = card centered at geometric midpoint; right half = chatbot */}
-        <main className="flex-1 flex w-full min-h-0 overflow-visible relative z-20">
-          {/* Left half: card at geometric midpoint, vertically centered */}
-          <div className="w-full sm:w-1/2 sm:min-w-0 sm:flex-shrink-0 flex items-center justify-center py-4 sm:py-6 overflow-visible relative">
-            <div className="absolute inset-0 bg-gradient-to-r from-transparent via-dark-bg/30 to-transparent pointer-events-none" aria-hidden="true" />
-            <div className="relative z-10 w-[448px] px-4 sm:px-0 flex flex-col items-stretch gap-4">
-              <div className="-mt-10">
-                <SegmentedToggle value={detailsView} onChange={setDetailsView} />
+          {/* Content area - no scrolling */}
+          <div className="flex-1 flex min-h-0">
+            {/* Left panel - Patient/Drug interface */}
+            <div className="w-full lg:w-1/2 flex-shrink-0 flex flex-col justify-center px-6 lg:px-12">
+              <div className="max-w-lg mx-auto w-full">
+                {/* View toggle */}
+                <div className="mb-8">
+                  <SegmentedToggle value={detailsView} onChange={setDetailsView} />
+                </div>
+
+                {/* Main content card */}
+                <div className="bg-dark-surface/80 backdrop-blur-sm rounded-3xl border border-dark-border/50 shadow-2xl p-8">
+                  {detailsView === 'patient' ? (
+                    <div className="space-y-6">
+                      <PatientCard
+                        ref={patientCardRef}
+                        onGetRecommendations={handleGetRecommendations}
+                        recommendations={recommendations}
+                        recommendationError={recommendationError}
+                        isSubmitting={isSubmitting}
+                      />
+                      <div className="pt-4">
+                        <button
+                          type="button"
+                          onClick={() => patientCardRef.current?.resetForm?.()}
+                          className="w-full py-3 px-6 rounded-xl bg-dark-card border border-dark-border text-slate-300 text-sm font-medium hover:bg-dark-surface hover:text-white transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-accent-teal/50 focus:border-accent-teal"
+                        >
+                          Reset Form
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-6">
+                      <DrugDetails ref={drugDetailsRef} recommendations={recommendations} isSearchResult={!!searchResult} />
+                      <div className="pt-4">
+                        <button
+                          type="button"
+                          onClick={() => drugDetailsRef.current?.handleExport?.()}
+                          className="w-full py-3 px-6 rounded-xl bg-dark-card border border-dark-border text-slate-300 text-sm font-medium hover:bg-dark-surface hover:text-white transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-accent-teal/50 focus:border-accent-teal"
+                        >
+                          Export Data
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
-              {detailsView === 'patient' ? (
-                <>
-                  <PatientCard
-                    ref={patientCardRef}
-                    onGetRecommendations={handleGetRecommendations}
-                    recommendations={recommendations}
-                    recommendationError={recommendationError}
-                    isSubmitting={isSubmitting}
-                  />
-                  <div className="mt-3 w-full">
-                    <button
-                      type="button"
-                      onClick={() => patientCardRef.current?.resetForm?.()}
-                      className="w-full py-3 rounded-2xl bg-dark-surface text-white text-sm font-medium text-center shadow-[0_1px_0_rgba(255,255,255,0.06),0_4px_16px_rgba(0,0,0,0.12)] hover:bg-dark-card hover:shadow-[0_1px_0_rgba(255,255,255,0.08),0_6px_20px_rgba(0,0,0,0.16)] active:shadow-[inset_0_1px_2px_rgba(0,0,0,0.2),0_2px_8px_rgba(0,0,0,0.08)] transition-[box-shadow,background-color] duration-300 ease-in-out focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-teal/25 focus-visible:ring-offset-2 focus-visible:ring-offset-dark-bg"
-                    >
-                      Reset
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <DrugDetails ref={drugDetailsRef} recommendations={recommendations} isSearchResult={!!searchResult} />
-                  <div className="mt-3 w-full">
-                    <button
-                      type="button"
-                      onClick={() => drugDetailsRef.current?.handleExport?.()}
-                      className="w-full py-3 rounded-2xl bg-dark-surface text-white text-sm font-medium text-center shadow-[0_1px_0_rgba(255,255,255,0.06),0_4px_16px_rgba(0,0,0,0.12)] hover:bg-dark-card hover:shadow-[0_1px_0_rgba(255,255,255,0.08),0_6px_20px_rgba(0,0,0,0.16)] active:shadow-[inset_0_1px_2px_rgba(0,0,0,0.2),0_2px_8px_rgba(0,0,0,0.08)] transition-[box-shadow,background-color] duration-300 ease-in-out focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-teal/25 focus-visible:ring-offset-2 focus-visible:ring-offset-dark-bg"
-                    >
-                      Export as JSON
-                    </button>
-                  </div>
-                </>
-              )}
+            </div>
+
+            {/* Right panel - Chat interface (desktop only) */}
+            <div className="hidden lg:flex flex-1 min-w-0 flex-col justify-center pr-10">
+              <div className="h-full max-h-[600px]">
+                <ChatContainer />
+              </div>
             </div>
           </div>
-          {/* Right half: chatbot panel, padded from viewport right edge */}
-          <div className="hidden sm:flex flex-1 min-w-0 min-h-0 flex-col relative pr-4 overflow-hidden">
-            <ChatContainer />
-          </div>
-        </main>
+        </div>
       </div>
     </div>
   )

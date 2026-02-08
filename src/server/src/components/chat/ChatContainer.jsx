@@ -13,6 +13,21 @@ export default function ChatContainer() {
     return `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
   })
   const scrollRef = useRef(null)
+  const inputRef = useRef(null)
+
+  // Global keyboard shortcut handler
+  useEffect(() => {
+    const handleGlobalKeyDown = (e) => {
+      // ⌘K or Ctrl+K to focus chat input
+      if ((e.metaKey || e.ctrlKey) && e.key === 'k' && !e.shiftKey) {
+        e.preventDefault()
+        inputRef.current?.focus()
+      }
+    }
+
+    document.addEventListener('keydown', handleGlobalKeyDown)
+    return () => document.removeEventListener('keydown', handleGlobalKeyDown)
+  }, [])
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
@@ -110,27 +125,61 @@ export default function ChatContainer() {
 
   return (
     <div
-      className="flex flex-col h-[600px] min-w-0 max-w-full m-4 rounded-3xl overflow-hidden bg-dark-bg shadow-[0_4px_24px_rgba(0,0,0,0.12),0_2px_8px_rgba(0,0,0,0.06),inset_0_1px_0_rgba(255,255,255,0.04)]"
-      aria-label="Chat panel"
+      className="flex flex-col h-full min-w-0 max-w-full m-4 rounded-3xl overflow-hidden bg-gradient-to-b from-dark-surface/90 to-dark-bg/95 backdrop-blur-xl border border-dark-border/30 shadow-[0_8px_32px_rgba(0,0,0,0.3),0_4px_16px_rgba(0,0,0,0.2),inset_0_1px_0_rgba(255,255,255,0.05)]"
+      aria-label="AI Assistant"
     >
-      {/* Header: soft surface, no border */}
-      <div className="flex-shrink-0 px-6 py-3.5 rounded-t-3xl bg-dark-surface/50">
-        <h3 className="text-sm font-medium text-slate-400 tracking-tight">YourPharma Assistant</h3>
+      {/* AI-themed Header */}
+      <div className="flex-shrink-0 px-6 py-4 rounded-t-3xl bg-gradient-to-r from-accent-teal/10 via-accent-emerald/5 to-accent-teal/10 border-b border-dark-border/20">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-full bg-gradient-to-r from-accent-teal to-accent-emerald flex items-center justify-center shadow-lg">
+            <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+            </svg>
+          </div>
+          <div>
+            <h3 className="text-base font-semibold text-slate-200 tracking-tight">AI Assistant</h3>
+            <p className="text-xs text-slate-400">Powered by advanced medical intelligence</p>
+          </div>
+          <div className="ml-auto flex items-center gap-1">
+            <div className="w-2 h-2 rounded-full bg-accent-teal animate-pulse"></div>
+            <div className="w-2 h-2 rounded-full bg-accent-emerald animate-pulse" style={{animationDelay: '0.2s'}}></div>
+            <div className="w-2 h-2 rounded-full bg-accent-teal animate-pulse" style={{animationDelay: '0.4s'}}></div>
+          </div>
+        </div>
       </div>
 
-      {/* Message area: recessed surface via subtle inset shadow, no borders */}
+      {/* Message area: futuristic design with subtle grid pattern */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-4 flex flex-col bg-dark-bg/50 shadow-[inset_0_2px_10px_rgba(0,0,0,0.08)] chat-messages-scroll"
+        className="flex-1 min-h-0 overflow-y-auto px-6 py-6 space-y-6 flex flex-col bg-gradient-to-b from-transparent to-dark-bg/30 relative chat-messages-scroll"
         aria-label="Chat messages"
+        style={{
+          scrollbarWidth: 'thin',
+          scrollbarColor: 'rgba(34, 211, 238, 0.3) transparent'
+        }}
       >
+        {/* Subtle grid background */}
+        <div className="absolute inset-0 opacity-[0.02]" style={{
+          backgroundImage: `radial-gradient(circle at 1px 1px, rgba(255,255,255,0.3) 1px, transparent 0)`,
+          backgroundSize: '20px 20px'
+        }}></div>
+
         {messages.length === 0 && (
-          <div className="flex flex-1 min-h-0 items-center justify-center py-12">
-            <p className="text-sm text-slate-500 text-center max-w-[240px] leading-relaxed">
-              Ask a question to get started.
-            </p>
+          <div className="flex flex-1 min-h-0 items-center justify-center py-16 relative z-10">
+            <div className="text-center max-w-sm">
+              <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-gradient-to-r from-accent-teal/20 to-accent-emerald/20 flex items-center justify-center">
+                <svg className="w-8 h-8 text-accent-teal" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+                </svg>
+              </div>
+              <h4 className="text-lg font-semibold text-slate-300 mb-2">AI Assistant Ready</h4>
+              <p className="text-sm text-slate-500 leading-relaxed">
+                Ask me anything about medications, drug interactions, or medical information.
+              </p>
+            </div>
           </div>
         )}
+
         {messages.length > 0 && messages.map((msg) => (
           <ChatMessage 
             key={msg.id} 
@@ -139,18 +188,26 @@ export default function ChatContainer() {
             onVariantClick={handleSend}
           />
         ))}
+
         {isTyping && (
-          <div className="flex justify-start">
-            <div className="rounded-2xl px-4 py-2.5 bg-dark-surface text-slate-500 text-sm shadow-[0_2px_10px_rgba(0,0,0,0.1),0_1px_4px_rgba(0,0,0,0.06)]">
-              Typing...
+          <div className="flex justify-start relative z-10">
+            <div className="rounded-2xl px-5 py-3 bg-gradient-to-r from-accent-teal/10 to-accent-emerald/10 border border-accent-teal/20 backdrop-blur-sm">
+              <div className="flex items-center gap-2">
+                <div className="flex gap-1">
+                  <div className="w-2 h-2 rounded-full bg-accent-teal animate-bounce"></div>
+                  <div className="w-2 h-2 rounded-full bg-accent-emerald animate-bounce" style={{animationDelay: '0.1s'}}></div>
+                  <div className="w-2 h-2 rounded-full bg-accent-teal animate-bounce" style={{animationDelay: '0.2s'}}></div>
+                </div>
+                <span className="text-sm text-slate-400 font-medium">AI is thinking...</span>
+              </div>
             </div>
           </div>
         )}
       </div>
 
-      {/* Input area: floating dock, no hard separator */}
-      <div className="flex-shrink-0 px-4 pb-4 pt-3">
-        <ChatInput onSend={handleSend} disabled={isTyping} />
+      {/* Input area: futuristic design with glow effects */}
+      <div className="flex-shrink-0 px-6 pb-6 pt-4 bg-gradient-to-t from-dark-bg/50 to-transparent">
+        <ChatInput ref={inputRef} onSend={handleSend} disabled={isTyping} />
       </div>
     </div>
   )

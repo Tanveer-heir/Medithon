@@ -44,7 +44,10 @@ const DrugDetails = forwardRef(function DrugDetails({ recommendations, isSearchR
     <article className="w-full max-w-md rounded-3xl bg-dark-card overflow-visible shadow-float-lg">
       <header className="bg-dark-surface/80 px-5 py-3.5 rounded-t-3xl shadow-[0_1px_0_0_rgba(0,0,0,0.06)]">
         <h2 className="text-base font-medium text-slate-100 tracking-tight">
-          {isSearchResult ? 'Drug Search Result' : 'Drug Recommendations'} {recommendations.length > 0 && !isSearchResult ? `(${recommendations.length} recommendations)` : ''}
+          {isSearchResult ? 
+            (recommendations.length > 1 ? `Drug Search Results (${recommendations.length} drugs)` : 'Drug Search Result') : 
+            `Drug Recommendations${recommendations.length > 0 ? ` (${recommendations.length} recommendations)` : ''}`
+          }
         </h2>
       </header>
       <div className="p-5 rounded-b-3xl bg-dark-card max-h-96 overflow-y-auto drug-details-scroll space-y-4">

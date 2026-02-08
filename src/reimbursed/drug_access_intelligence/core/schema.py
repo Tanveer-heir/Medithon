@@ -1,0 +1,5 @@
+CORE_KEY = "drugbank_id"
+DRUG_NAME_KEY = "drug_name"
+NORMALIZED_NAME_KEY = "normalized_name"
+BRAND_NAME_KEY = "brand_name"
+BRAND_NAME_NORMALIZED_KEY = "brand_name_normalized"

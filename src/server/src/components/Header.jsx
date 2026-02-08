@@ -1,20 +1,21 @@
 /**
- * Header bar: dark background with subtle gradient, logo + YourPharma (larger, brand anchor).
+ * Professional header: clean, minimal branding with subtle accent.
  */
 export default function Header() {
   return (
-    <header className="w-full bg-dark-bg border-b border-dark-border relative overflow-hidden">
-      {/* Very subtle gradient overlay */}
-      <div className="absolute inset-0 bg-gradient-to-b from-dark-surface/30 to-transparent pointer-events-none" aria-hidden="true" />
-      <div className="relative flex items-center gap-3 px-6 py-3 max-w-[1400px] mx-auto">
+    <header className="w-full bg-dark-bg/95 backdrop-blur-sm border-b border-dark-border/50 relative z-30">
+      <div className="relative flex items-center justify-center gap-3 px-6 py-4 max-w-[1400px] mx-auto">
         <img
           src="/logo.png"
           alt="YourPharma"
-          className="h-9 w-auto object-contain object-center flex-shrink-0"
+          className="h-10 w-auto object-contain object-center flex-shrink-0"
         />
-        <span className="text-xl font-semibold text-slate-100 tracking-tight">
+        <span className="text-2xl font-semibold text-slate-200 tracking-tight">
           YourPharma
         </span>
+        <div className="ml-4 text-xs text-slate-400 font-medium tracking-wider uppercase">
+          Drug Intelligence Platform
+        </div>
       </div>
     </header>
   )

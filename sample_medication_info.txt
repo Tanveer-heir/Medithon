@@ -1,0 +1,14 @@
+This is a sample text file for testing the chatbot file upload feature.
+
+It contains information about medications and can be used to test how the AI processes uploaded text files.
+
+Key points:
+- File upload supports .txt files only
+- Content is sent as a message to the chatbot
+- The AI can analyze and respond to the uploaded content
+- Drag and drop functionality is also supported
+
+Sample medication data:
+- Aspirin: Used for pain relief and blood thinning
+- Metformin: Used for diabetes management
+- Ibuprofen: Used for pain and inflammation
