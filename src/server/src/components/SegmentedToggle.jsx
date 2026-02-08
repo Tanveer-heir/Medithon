@@ -5,7 +5,7 @@
 export default function SegmentedToggle({ value, onChange }) {
   const segments = [
     { id: 'patient', label: 'Patient Details' },
-    { id: 'medicine', label: 'Medicine Details' },
+    { id: 'medicine', label: 'Drug Details' },
   ]
 
   return (

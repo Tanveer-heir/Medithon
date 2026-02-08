@@ -147,4 +147,17 @@ def drug_search(payload: DrugSearchRequest):
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
 
-    return result
+    # Clean the result for JSON serialization
+    def clean_for_json(obj):
+        if isinstance(obj, dict):
+            return {k: clean_for_json(v) for k, v in obj.items()}
+        elif isinstance(obj, list):
+            return [clean_for_json(item) for item in obj]
+        elif pd.isna(obj):
+            return None
+        elif isinstance(obj, (int, float)) and (obj != obj):  # Check for NaN
+            return None
+        else:
+            return obj
+
+    return clean_for_json(result)

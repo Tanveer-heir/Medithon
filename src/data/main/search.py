@@ -1,7 +1,10 @@
 import pandas as pd
 from typing import Dict, List, Optional
+import os
 
-BASE_DIR = "src/data/main"
+# Use absolute path based on this script's location
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.join(SCRIPT_DIR)
 
 
 def _normalize(text: str) -> str:

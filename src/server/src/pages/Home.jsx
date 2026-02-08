@@ -16,6 +16,8 @@ export default function Home() {
   const [recommendations, setRecommendations] = useState([])
   const [recommendationError, setRecommendationError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [searchResult, setSearchResult] = useState(null)
+  const [searchError, setSearchError] = useState('')
   const patientCardRef = useRef(null)
   const drugDetailsRef = useRef(null)
 
@@ -55,6 +57,7 @@ export default function Home() {
     setIsSubmitting(true)
     setRecommendationError('')
     setRecommendations([])
+    setSearchResult(null) // Clear any search results
 
     try {
       console.log('Making fetch request to:', `${baseUrl}/recommend`)
@@ -79,6 +82,87 @@ export default function Home() {
     } catch (err) {
       console.log('Error in API call:', err)
       setRecommendationError(err instanceof Error ? err.message : 'Failed to fetch recommendations.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }, [])
+
+  const handleDrugSearch = useCallback(async (drugName) => {
+    console.log('handleDrugSearch called with:', drugName)
+
+    if (!drugName || drugName.trim().length === 0) {
+      setSearchError('Please enter a drug name to search.')
+      return
+    }
+
+    const baseUrl = import.meta.env.VITE_API_BASE_URL || '/api'
+
+    setIsSubmitting(true)
+    setSearchError('')
+    setSearchResult(null)
+    setRecommendations([]) // Clear any existing recommendations
+
+    try {
+      console.log('Making fetch request to:', `${baseUrl}/drug/search`)
+      const response = await fetch(`${baseUrl}/drug/search`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          drug_name: drugName.trim(),
+          other_drugs: [] // Could be extended to check interactions
+        }),
+      })
+
+      console.log('Response status:', response.status)
+      if (!response.ok) {
+        const errorBody = await response.json().catch(() => ({}))
+        const message = errorBody.detail || 'Failed to search for drug.'
+        throw new Error(message)
+      }
+
+      const data = await response.json()
+      console.log('Received /drug/search response:', data)
+
+      // Transform the API response to match the format expected by DrugDetails
+      const transformedDrug = {
+        drug_id: data.drug.drug_id,
+        drug_name: data.drug.drug_name,
+        brand_name: data.drug.brand_name,
+        drugbank_id: data.drug.drugbank_id,
+        price_inr: data.drug.price_inr,
+        manufacturer: data.drug.manufacturer,
+        therapeutic_class: data.drug.therapeutic_class,
+        chemical_class: data.drug.chemical_class,
+        habit_forming: data.drug.habit_forming,
+        primary_ingredient: data.drug.primary_ingredient,
+        primary_strength: data.drug.primary_strength,
+        active_ingredients: data.drug.primary_ingredient, // Simplified
+        uses: data.drug.uses,
+        side_effects: data.drug.side_effects,
+        substitutes: 'N/A', // Not available in search response
+        medicine_desc: data.drug.medicine_desc,
+        HOW_TO_USE: data.drug.how_to_use,
+        HOW_WORKS: data.drug.how_it_works,
+        QUICK_TIPS: data.drug.quick_tips,
+        SAFETY_ADVICE_TO_ALCOHOL: data.drug.safety_advice?.alcohol,
+        SAFETY_ADVICE_TO_PREGNANCY: data.drug.safety_advice?.pregnancy,
+        SAFETY_ADVICE_TO_BREAST_FEEDING: data.drug.safety_advice?.breast_feeding,
+        SAFETY_ADVICE_TO_DRIVING: data.drug.safety_advice?.driving,
+        SAFETY_ADVICE_TO_KIDNEY: data.drug.safety_advice?.kidney,
+        SAFETY_ADVICE_TO_LIVER: data.drug.safety_advice?.liver,
+        safety: 'safe', // Default since we searched for it
+        safety_notes: '',
+        score: 1.0, // Full score for searched drug
+        interactions: data.interactions || []
+      }
+
+      setSearchResult(transformedDrug)
+      setRecommendations([transformedDrug]) // Set as single-item array for DrugDetails
+      // Automatically navigate to medicine details
+      setDetailsView('medicine')
+    } catch (err) {
+      console.log('Error in drug search:', err)
+      setSearchError(err instanceof Error ? err.message : 'Failed to search for drug.')
     } finally {
       setIsSubmitting(false)
     }
@@ -112,7 +196,7 @@ export default function Home() {
       {/* UI: z-20 */}
       <div className="relative z-20 flex flex-col min-h-screen">
         <Header />
-        <SearchBar />
+        <SearchBar onSearch={handleDrugSearch} />
 
         {/* Main body: left half = card centered at geometric midpoint; right half = chatbot */}
         <main className="flex-1 flex w-full min-h-0 overflow-visible relative z-20">
@@ -144,7 +228,7 @@ export default function Home() {
                 </>
               ) : (
                 <>
-                  <DrugDetails ref={drugDetailsRef} recommendations={recommendations} />
+                  <DrugDetails ref={drugDetailsRef} recommendations={recommendations} isSearchResult={!!searchResult} />
                   <div className="mt-3 w-full">
                     <button
                       type="button"

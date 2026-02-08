@@ -4,8 +4,9 @@ import brandNamesRaw from '../../../data/front_end_usage/brand_names.txt?raw'
 /**
  * Global search bar: pill-shaped, elevation shadow, soft focus glow.
  */
-export default function SearchBar() {
+export default function SearchBar({ onSearch }) {
   const [query, setQuery] = useState('')
+  const [showSuggestions, setShowSuggestions] = useState(false)
 
   const brandNames = useMemo(() => {
     if (!brandNamesRaw) return []
@@ -24,14 +25,21 @@ export default function SearchBar() {
 
   const suggestions = useMemo(() => {
     const normalized = query.trim().toLowerCase()
-    if (!normalized) return []
+    if (!normalized) {
+      setShowSuggestions(false)
+      return []
+    }
     const matches = brandNames.filter((name) => name.toLowerCase().startsWith(normalized))
+    setShowSuggestions(matches.length > 0)
     return matches.slice(0, 3)
   }, [brandNames, query])
 
   const handleSubmit = (e) => {
     e.preventDefault()
-    console.log('Search:', query)
+    if (query.trim() && onSearch) {
+      onSearch(query.trim())
+      setShowSuggestions(false)
+    }
   }
 
   return (
@@ -51,6 +59,14 @@ export default function SearchBar() {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onFocus={() => {
+              const normalized = query.trim().toLowerCase()
+              if (normalized) {
+                const matches = brandNames.filter((name) => name.toLowerCase().startsWith(normalized))
+                setShowSuggestions(matches.length > 0)
+              }
+            }}
+            onBlur={() => setTimeout(() => setShowSuggestions(false), 150)} // Delay to allow click on suggestions
             placeholder="Search by drug name"
             className="flex-1 min-w-0 py-3 px-3 bg-transparent text-slate-100 text-sm placeholder-slate-500 focus:outline-none"
             aria-label="Search by drug name"
@@ -62,13 +78,16 @@ export default function SearchBar() {
             Search
           </button>
         </form>
-        {suggestions.length > 0 && (
+        {showSuggestions && suggestions.length > 0 && (
           <div className="absolute left-0 right-0 mt-2 rounded-2xl bg-dark-card shadow-dropdown-soft overflow-hidden z-[99999] max-h-[132px] overflow-y-auto">
             {suggestions.map((name) => (
               <button
                 key={name}
                 type="button"
-                onClick={() => setQuery(name)}
+                onClick={() => {
+                  setQuery(name)
+                  setShowSuggestions(false)
+                }}
                 className="w-full px-4 py-2 text-left text-sm text-slate-200 hover:bg-dark-surface"
               >
                 {name}
