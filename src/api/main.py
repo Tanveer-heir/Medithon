@@ -18,11 +18,21 @@ DDI_DF = pd.read_csv('src/data/main/drug-drug-interaction.csv')
 # Conversation State
 @dataclass
 class ConversationState:
+    # Regular slots
     last_entity_type: Optional[str] = None  # PRODUCT | BRAND_FAMILY | DRUG | DRUG_CLASS
     last_entity_name: Optional[str] = None
     last_entity_id: Optional[str] = None
     last_intent: Optional[str] = None
     awaiting_clarification: bool = False
+    
+    # DDI-specific slots
+    ddi_primary_drug: Optional[str] = None
+    ddi_secondary_drug: Optional[str] = None
+    pending_ddi_intent: bool = False
+    
+    # Enhanced DDI slots with validation status
+    interaction_primary_drug: Optional[Dict[str, Any]] = None  # {'name': str, 'status': 'VALID'|'INVALID', 'canonical_id': str}
+    interaction_secondary_drug: Optional[Dict[str, Any]] = None
 
 # LLM Query Parser Schema
 class QueryParseResult(BaseModel):
@@ -54,21 +64,106 @@ KEYWORD_INTENT_MAP = {
 # Infer intent rule-based from keywords
 def infer_intent_rule_based(text: str) -> Optional[str]:
     text_lower = text.lower()
+    
+    # Check for DDI patterns first (more specific)
+    ddi_keywords = ['interaction', 'interact', 'combine', 'with', 'compatible', 'interactions']
+    if any(kw in text_lower for kw in ddi_keywords):
+        return "DRUG_VS_DRUG_INTERACTION"
+    
+    # Check for "X and Y" pattern (two drugs mentioned)
+    if ' and ' in text_lower:
+        words = text_lower.split()
+        drug_count = 0
+        for word in words:
+            # Simple heuristic: check if word could be a drug name
+            if len(word) > 3 and word not in ['with', 'and', 'the', 'for', 'from', 'that', 'this']:
+                # Check if it matches any known drug or brand
+                for _, row in DRUGS_DF.iterrows():
+                    if (word in str(row.get('primary_ingredient', '')).lower() or 
+                        word in str(row.get('brand_name', '')).lower()):
+                        drug_count += 1
+                        break
+        if drug_count >= 2:
+            return "DRUG_VS_DRUG_INTERACTION"
+    
+    # Check other intents
     for intent, phrases in KEYWORD_INTENT_MAP.items():
-        if any(phrase in text_lower for phrase in phrases):
+        if intent != "DRUG_VS_DRUG_INTERACTION" and any(phrase in text_lower for phrase in phrases):
             return intent
+    
+    return None
+
+# Normalize product name for alias resolution
+def normalize_product_name(product_name: str) -> str:
+    """Normalize product name by removing suffixes, hyphens, and common variations"""
+    name = product_name.lower().strip()
+    
+    # Remove common suffixes
+    suffixes = ['-m', '-d', '-cd', '-er', '-ir', '-xl', '-sr', '-cr', '-la', '-ec', '-xr']
+    for suffix in suffixes:
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+    
+    # Remove hyphens and spaces for core matching
+    name = name.replace('-', '').replace(' ', '')
+    
+    return name
+
+# Build product alias map for flexible matching
+def build_product_alias_map() -> Dict[str, List[str]]:
+    """Build a map of normalized names to full brand names"""
+    alias_map = {}
+    
+    for _, row in DRUGS_DF.iterrows():
+        brand = str(row.get('brand_name', '')).strip()
+        if not brand:
+            continue
+            
+        normalized = normalize_product_name(brand)
+        
+        if normalized not in alias_map:
+            alias_map[normalized] = []
+        
+        if brand not in alias_map[normalized]:
+            alias_map[normalized].append(brand)
+    
+    return alias_map
+
+# Global alias map (built once)
+PRODUCT_ALIAS_MAP = build_product_alias_map()
+
+# Resolve product name with alias support
+def resolve_product_with_aliases(product_name: str) -> Optional[str]:
+    """Resolve product name allowing partial matches and aliases"""
+    query_norm = normalize_product_name(product_name)
+    
+    # Direct match first
+    if query_norm in PRODUCT_ALIAS_MAP:
+        candidates = PRODUCT_ALIAS_MAP[query_norm]
+        if len(candidates) == 1:
+            return candidates[0]
+        # Multiple candidates - return the first one (could be disambiguated later)
+        return candidates[0]
+    
+    # Partial match - find brands that start with the query
+    for norm_brand, full_brands in PRODUCT_ALIAS_MAP.items():
+        if norm_brand.startswith(query_norm) or query_norm.startswith(norm_brand):
+            # Return the first matching full brand
+            return full_brands[0]
+    
     return None
 
 # Resolve entity from text (deterministic)
 def resolve_entity(text: str) -> Optional[Dict[str, str]]:
     text_lower = text.lower()
     
-    # Check for product names first (brand names) - prioritize explicit brands
-    for _, row in DRUGS_DF.iterrows():
-        brand = str(row.get('brand_name', '')).lower()
-        if brand and brand in text_lower and brand != str(row.get('primary_ingredient', '')).lower():
-            # It's a brand name, not just the ingredient
-            return {"type": "PRODUCT", "name": brand, "id": str(row.name)}
+    # Check for product names first (brand names) with alias support
+    resolved_brand = resolve_product_with_aliases(text)
+    if resolved_brand:
+        # Find the row for this brand to get the ID
+        for _, row in DRUGS_DF.iterrows():
+            if str(row.get('brand_name', '')).lower() == resolved_brand.lower():
+                return {"type": "PRODUCT", "name": resolved_brand, "id": str(row.name)}
     
     # Check for drug names (ingredients)
     for _, row in DRUGS_DF.iterrows():
@@ -89,6 +184,33 @@ def resolve_entity(text: str) -> Optional[Dict[str, str]]:
             return {"type": "DRUG_CLASS", "name": class_name, "id": class_name}
     
     return None
+
+# Extract multiple entities for DDI (rule-based) with validation
+def extract_entities_for_ddi(text: str) -> List[Dict[str, Any]]:
+    """Extract and validate drug names from text for DDI purposes"""
+    text_lower = text.lower()
+    found_drugs = []
+    
+    # Look for potential drug names in the text (words that could be drugs)
+    import re
+    # Split text into words, remove common stop words
+    words = re.findall(r'\b\w+\b', text_lower)
+    stop_words = {'do', 'does', 'the', 'and', 'or', 'with', 'interact', 'interaction', 'between', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'have', 'has', 'had'}
+    potential_drugs = [word for word in words if len(word) > 2 and word not in stop_words]
+    
+    # Validate each potential drug (including trying alias resolution for each)
+    for drug_name in potential_drugs:
+        # First try alias resolution for this specific word
+        resolved_brand = resolve_product_with_aliases(drug_name)
+        if resolved_brand:
+            validated = resolve_drug_with_status(resolved_brand)
+        else:
+            validated = resolve_drug_with_status(drug_name)
+        found_drugs.append(validated)
+        if len(found_drugs) >= 2:  # Only take first two potential drugs
+            break
+    
+    return found_drugs[:2]  # Return at most 2 drugs
 
 # Resolve brand family (e.g., "Dolo" → multiple variants)
 def resolve_brand_family(text: str) -> Optional[List[Dict[str, str]]]:
@@ -127,6 +249,68 @@ def resolve_product_name(product_name: str) -> Optional[Dict]:
             }
     return None
 
+# Resolve drug with validation status
+def resolve_drug_with_status(text: str) -> Dict[str, Any]:
+    """Resolve drug name and return validation status"""
+    text = text.strip()
+    if not text:
+        return {'name': text, 'status': 'MISSING', 'canonical_id': None}
+    
+    # Try to resolve via canonical resolver
+    canonical = resolve_drug_name(text)
+    if canonical:
+        # Find the ID
+        for _, row in DRUGS_DF.iterrows():
+            if str(row.get('primary_ingredient', '')).lower() == canonical.lower():
+                return {'name': text, 'status': 'VALID', 'canonical_id': str(row.name)}
+    
+    # Try product/brand resolution
+    resolved_brand = resolve_product_with_aliases(text)
+    if resolved_brand:
+        for _, row in DRUGS_DF.iterrows():
+            if str(row.get('brand_name', '')).lower() == resolved_brand.lower():
+                return {'name': text, 'status': 'VALID', 'canonical_id': str(row.name)}
+    
+    return {'name': text, 'status': 'INVALID', 'canonical_id': None}
+
+# Validate interaction entities
+def validate_interaction_entities(entityA: Optional[Dict], entityB: Optional[Dict]) -> str:
+    """Return validation state: BOTH_VALID, ONE_VALID_ONE_MISSING, ONE_VALID_ONE_INVALID, BOTH_INVALID"""
+    if not entityA and not entityB:
+        return 'BOTH_MISSING'
+    if entityA and entityB:
+        if entityA['status'] == 'VALID' and entityB['status'] == 'VALID':
+            return 'BOTH_VALID'
+        elif entityA['status'] == 'VALID' and entityB['status'] == 'INVALID':
+            return 'ONE_VALID_ONE_INVALID'
+        elif entityA['status'] == 'INVALID' and entityB['status'] == 'VALID':
+            return 'ONE_INVALID_ONE_VALID'
+        else:
+            return 'BOTH_INVALID'
+    elif entityA and not entityB:
+        return 'SECOND_MISSING' if entityA['status'] == 'VALID' else 'INVALID_AND_MISSING'
+    elif not entityA and entityB:
+        return 'FIRST_MISSING' if entityB['status'] == 'VALID' else 'MISSING_AND_INVALID'
+    return 'UNKNOWN'
+
+# Build invalid drug response
+def build_invalid_drug_response(invalid_name: str) -> Dict[str, Any]:
+    return {
+        "answer_type": "clarification_needed",
+        "conclusion": f"I couldn't recognize '{invalid_name}' as a valid drug. Please check the spelling or specify a valid drug name.",
+        "evidence_refs": [],
+        "disclaimers": []
+    }
+
+# Build both invalid drugs response
+def build_both_invalid_response() -> Dict[str, Any]:
+    return {
+        "answer_type": "clarification_needed",
+        "conclusion": "I couldn't recognize the specified drug names. Please enter valid drug names.",
+        "evidence_refs": [],
+        "disclaimers": []
+    }
+
 # Build clarifying question
 def build_clarifying_question(state: ConversationState) -> str:
     if state.last_clarification_type == 'drug_name':
@@ -153,18 +337,49 @@ def update_state(text: str, state: ConversationState) -> None:
     intent = infer_intent_rule_based(text)
     entity = resolve_entity(text)
     
-    # If intent is found, set it
-    if intent:
+    # Special handling for DDI intent
+    if intent == "DRUG_VS_DRUG_INTERACTION":
+        state.pending_ddi_intent = True
+        state.last_intent = intent
+        
+        # Extract and validate drugs for DDI
+        ddi_entities = extract_entities_for_ddi(text)
+        if len(ddi_entities) >= 2:
+            state.interaction_primary_drug = ddi_entities[0]
+            state.interaction_secondary_drug = ddi_entities[1]
+            # Keep old fields for backward compatibility
+            state.ddi_primary_drug = ddi_entities[0]['name']
+            state.ddi_secondary_drug = ddi_entities[1]['name']
+        elif len(ddi_entities) == 1:
+            if not state.interaction_primary_drug:
+                state.interaction_primary_drug = ddi_entities[0]
+                state.ddi_primary_drug = ddi_entities[0]['name']
+            elif not state.interaction_secondary_drug:
+                state.interaction_secondary_drug = ddi_entities[0]
+                state.ddi_secondary_drug = ddi_entities[0]['name']
+        
+        return  # Don't process regular entity/intent logic for DDI
+    
+    # Handle single drug mentions when DDI is pending
+    if state.pending_ddi_intent and not intent:
+        ddi_entities = extract_entities_for_ddi(text)
+        if len(ddi_entities) == 1:
+            if not state.interaction_primary_drug:
+                state.interaction_primary_drug = ddi_entities[0]
+                state.ddi_primary_drug = ddi_entities[0]['name']
+            elif not state.interaction_secondary_drug:
+                state.interaction_secondary_drug = ddi_entities[0]
+                state.ddi_secondary_drug = ddi_entities[0]['name']
+            return  # Don't set regular intent/entity
+    
+    # Regular intent/entity processing
+    if intent and intent != "DRUG_VS_DRUG_INTERACTION":
         state.last_intent = intent
     
-    # If entity is found, set it
     if entity:
         state.last_entity_type = entity["type"]
         state.last_entity_name = entity["name"]
         state.last_entity_id = entity["id"]
-    
-    # If intent exists but entity missing, keep existing entity
-    # If entity exists but intent missing, keep existing intent
     
     # Adjust intent based on entity type for follow-ups
     if state.last_intent and state.last_entity_type:
@@ -288,7 +503,7 @@ def execute_product_safety(product_name: str) -> Dict[str, Any]:
         "answer_type": "product_safety",
         "conclusion": conclusion,
         "evidence_refs": [f"drugs.csv:{row.name}"],
-        "disclaimers": ["Consult healthcare provider"]
+        "disclaimers": ["Exact guidelines may vary"]
     }
 
 # Additional generic functions
@@ -384,7 +599,7 @@ def get_generic_side_effects(drug_name: str) -> Dict[str, Any]:
         "answer_type": "generic_drug_safety",
         "conclusion": f"Common side effects of {canonical}: {side_effects}",
         "evidence_refs": [f"drugs.csv:{drug_row.name}"],
-        "disclaimers": ["This is general information. Consult healthcare provider for personal advice."]
+        "disclaimers": ["This is general information."]
     }
 
 def get_class_interaction(drug_name: str, drug_class: str) -> Dict[str, Any]:
@@ -394,7 +609,7 @@ def get_class_interaction(drug_name: str, drug_class: str) -> Dict[str, Any]:
             "answer_type": "drug_class_interaction",
             "conclusion": "Aspirin may increase bleeding risk when combined with anticoagulants (blood thinners).",
             "evidence_refs": ["Clinical pharmacology knowledge"],
-            "disclaimers": ["Specific interactions depend on the exact anticoagulant. Consult prescriber."]
+            "disclaimers": ["Specific interactions depend on the exact anticoagulant."]
         }
     return {"answer_type": "unknown", "conclusion": "Interaction information not available", "evidence_refs": [], "disclaimers": []}
 
@@ -417,7 +632,33 @@ def get_ddi_interaction(drug_a: str, drug_b: str) -> Dict[str, Any]:
         "answer_type": "drug_drug_interaction",
         "conclusion": f"Interaction between {canonical_a} and {canonical_b}: {desc}",
         "evidence_refs": [f"d-d.csv:{interaction.index[0]}"],
-        "disclaimers": ["Interaction severity may vary. Consult healthcare provider."]
+        "disclaimers": ["Interaction severity may vary."]
+    }
+
+# Exact DDI lookup for state machine
+def lookup_ddi_exact(drug_a: str, drug_b: str, ddi_df) -> Optional[Dict[str, Any]]:
+    # Normalize drug names to canonical form
+    canonical_a = resolve_drug_name(drug_a)
+    canonical_b = resolve_drug_name(drug_b)
+    
+    if not canonical_a or not canonical_b:
+        return None
+    
+    # Exact match lookup (case-insensitive)
+    interaction = ddi_df[
+        ((ddi_df['Drug_A'].str.lower() == canonical_a.lower()) & (ddi_df['Drug_B'].str.lower() == canonical_b.lower())) |
+        ((ddi_df['Drug_A'].str.lower() == canonical_b.lower()) & (ddi_df['Drug_B'].str.lower() == canonical_a.lower()))
+    ]
+    
+    if interaction.empty:
+        return None
+    
+    desc = interaction.iloc[0]['Interaction Description']
+    return {
+        "answer_type": "drug_vs_drug_interaction",
+        "conclusion": f"Interaction between {canonical_a} and {canonical_b}: {desc}",
+        "evidence_refs": [f"drug-drug-interaction.csv:{interaction.index[0]}"],
+        "disclaimers": ["Interaction severity may vary."]
     }
 
 # Route query
@@ -445,6 +686,10 @@ def update_state_and_maybe_execute(text: str, state: ConversationState) -> Optio
         state.last_entity_name = text.strip()
         return build_variant_disambiguation_response(variants)
     
+    # Handle DDI flow
+    if state.pending_ddi_intent:
+        return handle_ddi_flow(state)
+    
     # Check for binding: last_entity + new_intent or last_intent + new_entity
     if state.last_entity_type and state.last_intent:
         # We have both, execute
@@ -453,16 +698,103 @@ def update_state_and_maybe_execute(text: str, state: ConversationState) -> Optio
             reset_state(state)
             return result
     
-    # If only intent, ask for entity
+    # If intent exists but no entity, ask for entity
     if state.last_intent and not state.last_entity_type:
         return {"answer_type": "clarification_needed", "conclusion": "Which drug or product are you asking about?", "evidence_refs": [], "disclaimers": []}
     
-    # If only entity, ask for intent
+    # If entity exists but no intent, ask for intent
     if state.last_entity_type and not state.last_intent:
         return {"answer_type": "clarification_needed", "conclusion": "What information do you want about this drug/product (price, side effects, how it works, metabolism, interactions)?", "evidence_refs": [], "disclaimers": []}
     
     # If neither, ask for both
     return {"answer_type": "clarification_needed", "conclusion": "Could you please specify what drug/product and what information you're looking for?", "evidence_refs": [], "disclaimers": []}
+
+# Handle DDI flow with validation
+def handle_ddi_flow(state: ConversationState) -> Optional[Dict[str, Any]]:
+    validation = validate_interaction_entities(state.interaction_primary_drug, state.interaction_secondary_drug)
+    
+    if validation == 'BOTH_VALID':
+        # Both drugs valid, execute DDI lookup
+        result = lookup_ddi_exact(state.interaction_primary_drug['name'], state.interaction_secondary_drug['name'], DDI_DF)
+        if result:
+            reset_ddi_state(state)
+            return result
+        else:
+            drug_a = state.interaction_primary_drug['name']
+            drug_b = state.interaction_secondary_drug['name']
+            reset_ddi_state(state)
+            return {
+                "answer_type": "drug_vs_drug_interaction",
+                "conclusion": f"No known interaction found between {drug_a} and {drug_b} in the available data.",
+                "evidence_refs": [],
+                "disclaimers": ["This is based on available drug interaction data. Consult healthcare provider for comprehensive assessment."]
+            }
+    
+    elif validation == 'SECOND_MISSING':
+        # One valid drug, missing second
+        return {
+            "answer_type": "clarification_needed",
+            "conclusion": f"Which is the other drug to check interaction with {state.interaction_primary_drug['name']}?",
+            "evidence_refs": [],
+            "disclaimers": []
+        }
+    
+    elif validation == 'FIRST_MISSING':
+        # One valid drug, missing first (unlikely)
+        return {
+            "answer_type": "clarification_needed", 
+            "conclusion": f"Which is the first drug to check interaction with {state.interaction_secondary_drug['name']}?",
+            "evidence_refs": [],
+            "disclaimers": []
+        }
+    
+    elif validation == 'ONE_VALID_ONE_INVALID':
+        # One valid, one invalid
+        invalid_drug = state.interaction_secondary_drug['name'] if state.interaction_secondary_drug['status'] == 'INVALID' else state.interaction_primary_drug['name']
+        return build_invalid_drug_response(invalid_drug)
+    
+    elif validation == 'ONE_INVALID_ONE_VALID':
+        # One invalid, one valid
+        invalid_drug = state.interaction_primary_drug['name'] if state.interaction_primary_drug['status'] == 'INVALID' else state.interaction_secondary_drug['name']
+        return build_invalid_drug_response(invalid_drug)
+    
+    elif validation == 'BOTH_INVALID':
+        # Both invalid
+        return build_both_invalid_response()
+    
+    elif validation == 'BOTH_MISSING':
+        # No drugs at all
+        return {
+            "answer_type": "clarification_needed",
+            "conclusion": "Which two drugs would you like to check for interactions?",
+            "evidence_refs": [],
+            "disclaimers": []
+        }
+    
+    else:
+        # Handle INVALID_AND_MISSING or MISSING_AND_INVALID
+        if state.interaction_primary_drug and state.interaction_primary_drug['status'] == 'INVALID':
+            return build_invalid_drug_response(state.interaction_primary_drug['name'])
+        elif state.interaction_secondary_drug and state.interaction_secondary_drug['status'] == 'INVALID':
+            return build_invalid_drug_response(state.interaction_secondary_drug['name'])
+        else:
+            return {
+                "answer_type": "clarification_needed",
+                "conclusion": "Which two drugs would you like to check for interactions?",
+                "evidence_refs": [],
+                "disclaimers": []
+            }
+
+# Reset DDI state
+def reset_ddi_state(state: ConversationState):
+    state.ddi_primary_drug = None
+    state.ddi_secondary_drug = None
+    state.pending_ddi_intent = False
+    state.last_intent = None
+    state.awaiting_clarification = False
+    # Reset new validation fields
+    state.interaction_primary_drug = None
+    state.interaction_secondary_drug = None
 
 app = FastAPI(
     title="Drug Recommendation API",
