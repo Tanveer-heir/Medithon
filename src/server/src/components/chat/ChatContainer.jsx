@@ -49,7 +49,44 @@ export default function ChatContainer() {
         const answerType = data.answer_type || 'unknown'
         const disclaimers = data.disclaimers || []
         
-        replyContent = `**${answerType.replace('_', ' ').toUpperCase()}**\n\n${conclusion}`
+        // Helper function to format lists in text
+        const formatListsInText = (text) => {
+          // Replace array-like strings with bullet points
+          return text.replace(/\[[^\]]+\]/g, (match) => {
+            try {
+              // Try to parse as JSON array first
+              const parsed = JSON.parse(match.replace(/'/g, '"'));
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                return '\n' + parsed.map(item => `• ${item}`).join('\n');
+              }
+            } catch (e) {
+              // Fallback: manual parsing for quoted strings
+              const content = match.slice(1, -1); // Remove [ and ]
+              const items = content.split(',').map(item => 
+                item.trim().replace(/^['"]|['"]$/g, '').trim()
+              ).filter(item => item.length > 0);
+              
+              if (items.length > 1) {
+                return '\n' + items.map(item => `• ${item}`).join('\n');
+              } else if (items.length === 1) {
+                return items[0];
+              }
+            }
+            return match; // fallback to original
+          });
+        }
+        
+        if (answerType === 'disambiguation_needed') {
+          // Special handling for disambiguation - extract variants and make them clickable
+          const lines = conclusion.split('\n')
+          const intro = lines[0] || 'Please specify which one you mean:'
+          const variants = lines.slice(2).filter(line => line.trim().startsWith('- ')).map(line => line.trim().substring(2))
+          
+          replyContent = `**${intro}**\n\n${variants.map(variant => `• ${variant}`).join('\n')}`
+        } else {
+          const formattedConclusion = formatListsInText(conclusion)
+          replyContent = `**${answerType.replace('_', ' ').toUpperCase()}**\n\n${formattedConclusion}`
+        }
         
         if (disclaimers.length > 0) {
           replyContent += `\n\n*Disclaimer: ${disclaimers.join(' ')}*`
@@ -95,7 +132,12 @@ export default function ChatContainer() {
           </div>
         )}
         {messages.length > 0 && messages.map((msg) => (
-          <ChatMessage key={msg.id} role={msg.role} content={msg.content} />
+          <ChatMessage 
+            key={msg.id} 
+            role={msg.role} 
+            content={msg.content} 
+            onVariantClick={handleSend}
+          />
         ))}
         {isTyping && (
           <div className="flex justify-start">

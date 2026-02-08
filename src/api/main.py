@@ -18,10 +18,10 @@ DDI_DF = pd.read_csv('src/data/main/drug-drug-interaction.csv')
 # Conversation State
 @dataclass
 class ConversationState:
-    pending_entity_type: Optional[str] = None  # DRUG | PRODUCT | DRUG_CLASS
-    pending_entity_name: Optional[str] = None
-    pending_entity_id: Optional[str] = None
-    pending_intent: Optional[str] = None
+    last_entity_type: Optional[str] = None  # PRODUCT | BRAND_FAMILY | DRUG | DRUG_CLASS
+    last_entity_name: Optional[str] = None
+    last_entity_id: Optional[str] = None
+    last_intent: Optional[str] = None
     awaiting_clarification: bool = False
 
 # LLM Query Parser Schema
@@ -46,7 +46,8 @@ KEYWORD_INTENT_MAP = {
     "PRODUCT_PRICE": ['price', 'cost', 'mrp', 'how much'],
     "PRODUCT_MOA": ['how it works', 'moa', 'mechanism', 'mechanism of action'],
     "PRODUCT_PK": ['metabolism', 'half life', 'pk', 'pharmacokinetics', 'clearance'],
-    "DRUG_VS_DRUG_INTERACTION": ['interaction', 'combine', 'with'],
+    "PRODUCT_SAFETY": ['side effects', 'adverse effects', 'side effect', 'safety'],
+    "DRUG_VS_DRUG_INTERACTION": ['interaction', 'combine', 'with', 'compatible', 'interactions'],
     "DRUG_CLASS_INTERACTION": ['class interaction'],
 }
 
@@ -89,6 +90,21 @@ def resolve_entity(text: str) -> Optional[Dict[str, str]]:
     
     return None
 
+# Resolve brand family (e.g., "Dolo" → multiple variants)
+def resolve_brand_family(text: str) -> Optional[List[Dict[str, str]]]:
+    text_lower = text.lower().strip()
+    variants = []
+    for _, row in DRUGS_DF.iterrows():
+        brand = str(row.get('brand_name', '')).lower()
+        if brand.startswith(text_lower + ' ') or brand == text_lower:
+            variants.append({
+                "name": str(row.get('brand_name')),
+                "id": str(row.name)
+            })
+    if len(variants) > 1:
+        return variants
+    return None
+
 # Resolve drug name to canonical primary_ingredient
 def resolve_drug_name(query_name: str) -> Optional[str]:
     query_norm = normalize_text(query_name)
@@ -122,6 +138,16 @@ def build_clarifying_question(state: ConversationState) -> str:
     else:
         return "Could you please clarify what specific information you're looking for about medications?"
 
+# Build variant disambiguation response
+def build_variant_disambiguation_response(variants: List[Dict[str, str]]) -> Dict[str, Any]:
+    variant_list = "\n".join([f"- {v['name']}" for v in variants])
+    return {
+        "answer_type": "disambiguation_needed",
+        "conclusion": f"I found multiple variants for this brand family. Please specify which one you mean:\n\n{variant_list}",
+        "evidence_refs": [],
+        "disclaimers": []
+    }
+
 # Update state based on text
 def update_state(text: str, state: ConversationState) -> None:
     intent = infer_intent_rule_based(text)
@@ -129,41 +155,41 @@ def update_state(text: str, state: ConversationState) -> None:
     
     # If intent is found, set it
     if intent:
-        state.pending_intent = intent
+        state.last_intent = intent
     
     # If entity is found, set it
     if entity:
-        state.pending_entity_type = entity["type"]
-        state.pending_entity_name = entity["name"]
-        state.pending_entity_id = entity["id"]
+        state.last_entity_type = entity["type"]
+        state.last_entity_name = entity["name"]
+        state.last_entity_id = entity["id"]
     
     # If intent exists but entity missing, keep existing entity
     # If entity exists but intent missing, keep existing intent
     
     # Adjust intent based on entity type for follow-ups
-    if state.pending_intent and state.pending_entity_type:
-        if state.pending_entity_type == "PRODUCT":
-            if state.pending_intent in ["GENERIC_DRUG_SAFETY", "GENERIC_DRUG_MOA", "GENERIC_DRUG_PK"]:
-                state.pending_intent = state.pending_intent.replace("GENERIC_DRUG", "PRODUCT")
+    if state.last_intent and state.last_entity_type:
+        if state.last_entity_type == "PRODUCT":
+            if state.last_intent in ["GENERIC_DRUG_SAFETY", "GENERIC_DRUG_MOA", "GENERIC_DRUG_PK"]:
+                state.last_intent = state.last_intent.replace("GENERIC_DRUG", "PRODUCT")
     
     state.awaiting_clarification = False  # Reset clarification flag
 
 # Route and execute based on state
 def route_and_execute(state: ConversationState) -> Optional[Dict[str, Any]]:
     # If we have both intent and entity, execute
-    if state.pending_intent and state.pending_entity_type:
-        result = execute_intent(state.pending_intent, state.pending_entity_name, state.pending_entity_type)
+    if state.last_intent and state.last_entity_type:
+        result = execute_intent(state.last_intent, state.last_entity_name, state.last_entity_type)
         if result:
             reset_state(state)  # Reset after successful execution
             return result
     
     # If intent exists but no entity, ask for entity
-    if state.pending_intent and not state.pending_entity_type:
+    if state.last_intent and not state.last_entity_type:
         state.awaiting_clarification = True
         return {"answer_type": "clarification_needed", "conclusion": "Which drug or product are you asking about?", "evidence_refs": [], "disclaimers": []}
     
     # If entity exists but no intent, ask for intent
-    if state.pending_entity_type and not state.pending_intent:
+    if state.last_entity_type and not state.last_intent:
         state.awaiting_clarification = True
         return {"answer_type": "clarification_needed", "conclusion": "What information do you want about this drug/product (price, side effects, how it works, metabolism, interactions)?", "evidence_refs": [], "disclaimers": []}
     
@@ -173,7 +199,7 @@ def route_and_execute(state: ConversationState) -> Optional[Dict[str, Any]]:
 
 # Reset state (keep entity for follow-ups)
 def reset_state(state: ConversationState):
-    state.pending_intent = None
+    state.last_intent = None
     state.awaiting_clarification = False
 
 # Execute intent (deterministic handlers)
@@ -407,6 +433,37 @@ def route_query(parsed: QueryParseResult) -> Dict[str, Any]:
     else:
         return {"answer_type": "unknown", "conclusion": "Unable to process query", "evidence_refs": [], "disclaimers": []}
 
+# Update state and maybe execute (deterministic)
+def update_state_and_maybe_execute(text: str, state: ConversationState) -> Optional[Dict[str, Any]]:
+    # Update state with new text
+    update_state(text, state)
+    
+    # Check for brand family first
+    variants = resolve_brand_family(text)
+    if variants:
+        state.last_entity_type = "BRAND_FAMILY"
+        state.last_entity_name = text.strip()
+        return build_variant_disambiguation_response(variants)
+    
+    # Check for binding: last_entity + new_intent or last_intent + new_entity
+    if state.last_entity_type and state.last_intent:
+        # We have both, execute
+        result = execute_intent(state.last_intent, state.last_entity_name, state.last_entity_type)
+        if result:
+            reset_state(state)
+            return result
+    
+    # If only intent, ask for entity
+    if state.last_intent and not state.last_entity_type:
+        return {"answer_type": "clarification_needed", "conclusion": "Which drug or product are you asking about?", "evidence_refs": [], "disclaimers": []}
+    
+    # If only entity, ask for intent
+    if state.last_entity_type and not state.last_intent:
+        return {"answer_type": "clarification_needed", "conclusion": "What information do you want about this drug/product (price, side effects, how it works, metabolism, interactions)?", "evidence_refs": [], "disclaimers": []}
+    
+    # If neither, ask for both
+    return {"answer_type": "clarification_needed", "conclusion": "Could you please specify what drug/product and what information you're looking for?", "evidence_refs": [], "disclaimers": []}
+
 app = FastAPI(
     title="Drug Recommendation API",
     description="Clinical decision support API for drug recommendations",
@@ -619,13 +676,13 @@ def test_product_price():
     assert "price" in result["conclusion"].lower() or "not available" in result["conclusion"].lower()
 
 def test_follow_up_how_it_works():
-    state = ConversationState(pending_entity_type="PRODUCT", pending_entity_name="Allegra-M Tablet")
+    state = ConversationState(last_entity_type="PRODUCT", last_entity_name="Allegra-M Tablet")
     result = update_state_and_maybe_execute("how it works", state)
     assert result is not None
     assert "works" in result["conclusion"].lower() or "mechanism" in result["conclusion"].lower()
 
 def test_follow_up_metabolism():
-    state = ConversationState(pending_entity_type="PRODUCT", pending_entity_name="Allegra-M Tablet")
+    state = ConversationState(last_entity_type="PRODUCT", last_entity_name="Allegra-M Tablet")
     result = update_state_and_maybe_execute("metabolism", state)
     assert result is not None
     assert "metabolism" in result["conclusion"].lower() or "not available" in result["conclusion"].lower()
@@ -659,6 +716,13 @@ def test_class_interaction():
     state = ConversationState()
     result = update_state_and_maybe_execute("aspirin with blood thinners", state)
     assert result is not None
+
+def test_brand_family_resolution():
+    state = ConversationState()
+    result = update_state_and_maybe_execute("Dolo", state)
+    assert result is not None
+    assert "disambiguation_needed" in result["answer_type"]
+    assert "variants" in result["conclusion"].lower() or "specify which one" in result["conclusion"].lower()
 
 if __name__ == "__main__":
     import uvicorn

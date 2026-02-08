@@ -1,7 +1,7 @@
 /**
  * Single chat bubble: user (right) or model (left). Pill-like, soft shadow only, no borders.
  */
-export default function ChatMessage({ role, content, timestamp }) {
+export default function ChatMessage({ role, content, timestamp, onVariantClick }) {
   const isUser = role === 'user'
 
   // Function to parse markdown-like formatting
@@ -30,7 +30,7 @@ export default function ChatMessage({ role, content, timestamp }) {
       parts.push(currentText.slice(lastIndex))
     }
 
-    // Now handle *italic* text on the parts
+    // Now handle *italic* text and • variant lines on the parts
     const processedParts = []
     parts.forEach((part, index) => {
       if (typeof part === 'string') {
@@ -54,7 +54,36 @@ export default function ChatMessage({ role, content, timestamp }) {
           italicParts.push(part.slice(italicLastIndex))
         }
 
-        processedParts.push(...italicParts)
+        // Now check for variant lines (• text)
+        const finalParts = []
+        italicParts.forEach((subPart) => {
+          if (typeof subPart === 'string') {
+            const lines = subPart.split('\n')
+            lines.forEach((line, lineIndex) => {
+              if (line.trim().startsWith('• ')) {
+                const variantText = line.trim().substring(2)
+                finalParts.push(
+                  <button
+                    key={`variant-${key++}`}
+                    className="text-left hover:bg-dark-surface/50 px-2 py-1 rounded cursor-pointer transition-colors"
+                    onClick={() => onVariantClick && onVariantClick(variantText)}
+                  >
+                    • {variantText}
+                  </button>
+                )
+              } else {
+                finalParts.push(line)
+              }
+              if (lineIndex < lines.length - 1) {
+                finalParts.push('\n')
+              }
+            })
+          } else {
+            finalParts.push(subPart)
+          }
+        })
+
+        processedParts.push(...finalParts)
       } else {
         processedParts.push(part)
       }
