@@ -14,18 +14,56 @@ export default function ChatContainer() {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
   }, [messages])
 
-  const handleSend = (text) => {
+  const handleSend = async (text) => {
     const userMessage = { id: Date.now(), role: 'user', content: text }
     setMessages((prev) => [...prev, userMessage])
     setIsTyping(true)
 
-    const delay = 800 + Math.random() * 400
-    setTimeout(() => {
-      const simulatedReply = 'This is a simulated response. Connect your backend to replace this message.'
-      const modelMessage = { id: Date.now() + 1, role: 'model', content: simulatedReply }
+    try {
+      const response = await fetch('/api/llm/search', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          query: text,
+          top_k: 3
+        }),
+      })
+
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`)
+      }
+
+      const data = await response.json()
+      
+      let replyContent = 'I couldn\'t find relevant information for your query.'
+      
+      if (data && data.conclusion) {
+        const conclusion = data.conclusion
+        const answerType = data.answer_type || 'unknown'
+        const disclaimers = data.disclaimers || []
+        
+        replyContent = `**${answerType.replace('_', ' ').toUpperCase()}**\n\n${conclusion}`
+        
+        if (disclaimers.length > 0) {
+          replyContent += `\n\n*Disclaimer: ${disclaimers.join(' ')}*`
+        }
+      }
+
+      const modelMessage = { id: Date.now() + 1, role: 'model', content: replyContent }
       setMessages((prev) => [...prev, modelMessage])
+    } catch (error) {
+      console.error('Error calling LLM API:', error)
+      const errorMessage = { 
+        id: Date.now() + 1, 
+        role: 'model', 
+        content: 'Sorry, I encountered an error while processing your request. Please try again.' 
+      }
+      setMessages((prev) => [...prev, errorMessage])
+    } finally {
       setIsTyping(false)
-    }, delay)
+    }
   }
 
   return (
