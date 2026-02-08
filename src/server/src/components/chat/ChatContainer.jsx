@@ -8,6 +8,10 @@ import ChatInput from './ChatInput'
 export default function ChatContainer() {
   const [messages, setMessages] = useState([])
   const [isTyping, setIsTyping] = useState(false)
+  const [sessionId, setSessionId] = useState(() => {
+    // Generate a unique session ID for this chat session
+    return `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
+  })
   const scrollRef = useRef(null)
 
   useEffect(() => {
@@ -27,6 +31,7 @@ export default function ChatContainer() {
         },
         body: JSON.stringify({
           query: text,
+          session_id: sessionId,
           top_k: 3
         }),
       })
@@ -68,7 +73,7 @@ export default function ChatContainer() {
 
   return (
     <div
-      className="flex flex-col flex-1 min-h-0 min-w-0 max-w-full m-4 rounded-3xl overflow-hidden bg-dark-bg shadow-[0_4px_24px_rgba(0,0,0,0.12),0_2px_8px_rgba(0,0,0,0.06),inset_0_1px_0_rgba(255,255,255,0.04)]"
+      className="flex flex-col h-[600px] min-w-0 max-w-full m-4 rounded-3xl overflow-hidden bg-dark-bg shadow-[0_4px_24px_rgba(0,0,0,0.12),0_2px_8px_rgba(0,0,0,0.06),inset_0_1px_0_rgba(255,255,255,0.04)]"
       aria-label="Chat panel"
     >
       {/* Header: soft surface, no border */}
@@ -79,7 +84,7 @@ export default function ChatContainer() {
       {/* Message area: recessed surface via subtle inset shadow, no borders */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-4 flex flex-col bg-dark-bg/50 shadow-[inset_0_2px_10px_rgba(0,0,0,0.08)]"
+        className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-4 flex flex-col bg-dark-bg/50 shadow-[inset_0_2px_10px_rgba(0,0,0,0.08)] chat-messages-scroll"
         aria-label="Chat messages"
       >
         {messages.length === 0 && (

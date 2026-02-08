@@ -2,6 +2,7 @@ from typing import Any, Dict, List, Optional
 import json
 import re
 from pathlib import Path
+from dataclasses import dataclass, field
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException
@@ -14,9 +15,73 @@ from src.data.main.search import get_drug_info
 DRUGS_DF = pd.read_csv('src/data/main/drugs.csv')
 DDI_DF = pd.read_csv('src/data/main/drug-drug-interaction.csv')
 
+# Conversation State
+@dataclass
+class ConversationState:
+    pending_intent: Optional[str] = None
+    pending_entities: Dict[str, List[str]] = field(default_factory=dict)
+    awaiting_clarification: bool = False
+    last_clarification_type: Optional[str] = None  # 'drug_name', 'intent', 'drug_class', etc.
+    resolved_drug_ids: List[str] = field(default_factory=list)
+    resolved_product_info: Optional[Dict] = None
+
+# Global conversation states (in production, use Redis/database)
+conversation_states: Dict[str, ConversationState] = {}
+
 # Normalize text for matching
 def normalize_text(text: str) -> str:
     return re.sub(r'[^\w\s]', '', text.lower().strip())
+
+# Infer intent rule-based from keywords
+def infer_intent_rule_based(text: str) -> Optional[str]:
+    text_lower = text.lower()
+    if any(word in text_lower for word in ['side effects', 'adverse effects', 'side effect']):
+        return "GENERIC_DRUG_SAFETY"
+    elif any(word in text_lower for word in ['how it works', 'moa', 'mechanism', 'mechanism of action']):
+        return "GENERIC_DRUG_MOA"
+    elif any(word in text_lower for word in ['metabolism', 'half life', 'pk', 'pharmacokinetics']):
+        return "GENERIC_DRUG_PK"
+    elif any(word in text_lower for word in ['interaction', 'combine', 'with']):
+        # Check if it looks like drug vs drug or drug vs class
+        words = text_lower.split()
+        if len([w for w in words if w in ['and', 'with', '+']]) > 0:
+            return "DRUG_VS_DRUG_INTERACTION"
+        else:
+            return "DRUG_CLASS_INTERACTION"
+    return None
+
+# Resolve entities rule-based
+def resolve_entities_rule_based(text: str) -> Dict[str, List[str]]:
+    entities = {"drug_names": [], "product_names": [], "drug_classes": []}
+    
+    # Simple drug class detection
+    class_keywords = {
+        "blood thinners": ["blood thinner", "anticoagulant", "warfarin", "heparin"],
+        "diuretics": ["diuretic", "water pill"],
+        "statins": ["statin", "cholesterol"],
+        "beta blockers": ["beta blocker", "atenolol", "metoprolol"],
+        "ace inhibitors": ["ace inhibitor", "lisinopril", "enalapril"]
+    }
+    
+    text_lower = text.lower()
+    for class_name, keywords in class_keywords.items():
+        if any(kw in text_lower for kw in keywords):
+            entities["drug_classes"].append(class_name)
+    
+    # Drug/product name extraction (look for words that could be drug names)
+    words = re.findall(r'\b\w+\b', text)  # Get all words
+    for word in words:
+        # Check if the word matches a drug name, brand name, or ingredient
+        word_norm = normalize_text(word)
+        for _, row in DRUGS_DF.iterrows():
+            drug_name = normalize_text(str(row.get('drug_name', '')))
+            brand_name = normalize_text(str(row.get('brand_name', '')))
+            ingredient = normalize_text(str(row.get('primary_ingredient', '')))
+            if word_norm == drug_name or word_norm == brand_name or word_norm == ingredient:
+                entities["drug_names"].append(str(row.get('primary_ingredient', '')))
+                break
+    
+    return entities
 
 # Resolve drug name to canonical primary_ingredient
 def resolve_drug_name(query_name: str) -> Optional[str]:
@@ -27,6 +92,97 @@ def resolve_drug_name(query_name: str) -> Optional[str]:
            query_norm in normalize_text(str(row.get('primary_ingredient', ''))):
             return str(row.get('primary_ingredient', ''))
     return None
+
+# Resolve product name (for combo products)
+def resolve_product_name(product_name: str) -> Optional[Dict]:
+    product_norm = normalize_text(product_name)
+    for _, row in DRUGS_DF.iterrows():
+        if product_norm in normalize_text(str(row.get('brand_name', ''))):
+            return {
+                "brand_name": row.get('brand_name'),
+                "primary_ingredient": row.get('primary_ingredient'),
+                "is_combo": '-' in str(row.get('brand_name', '')).lower()  # Simple combo detection
+            }
+    return None
+
+# Build clarifying question
+def build_clarifying_question(state: ConversationState) -> str:
+    if state.last_clarification_type == 'drug_name':
+        return "Which drug are you asking about?"
+    elif state.last_clarification_type == 'intent':
+        return "What information do you want about this drug (side effects, how it works, metabolism, or interactions)?"
+    elif state.last_clarification_type == 'drug_class':
+        return "Which drug class are you referring to (e.g., blood thinners, diuretics, statins)?"
+    else:
+        return "Could you please clarify what specific information you're looking for about medications?"
+
+# Update state and maybe execute
+def update_state_and_maybe_execute(text: str, state: ConversationState) -> Optional[Dict[str, Any]]:
+    # Step 1: Infer intent rule-based
+    intent = infer_intent_rule_based(text)
+    
+    # Step 2: Resolve entities rule-based
+    entities = resolve_entities_rule_based(text)
+    
+    # Step 3: Update state
+    if intent:
+        state.pending_intent = intent
+    if entities["drug_names"]:
+        state.pending_entities["drug_names"] = entities["drug_names"]
+    if entities["drug_classes"]:
+        state.pending_entities["drug_classes"] = entities["drug_classes"]
+    if entities["product_names"]:
+        state.pending_entities["product_names"] = entities["product_names"]
+    
+    # Step 4: Check if we have enough to execute
+    if state.pending_intent and state.pending_entities.get("drug_names"):
+        # Execute
+        result = execute_intent(state.pending_intent, state.pending_entities, {})
+        reset_state(state)
+        return result
+    elif state.pending_intent and state.pending_entities.get("drug_classes") and state.pending_entities.get("drug_names"):
+        result = execute_intent(state.pending_intent, state.pending_entities, {})
+        reset_state(state)
+        return result
+    
+    # Step 5: Determine what to ask for clarification
+    if not state.pending_intent and not intent:
+        # No intent, ask for intent
+        state.awaiting_clarification = True
+        state.last_clarification_type = 'intent'
+        return {"answer_type": "clarification_needed", "conclusion": build_clarifying_question(state), "evidence_refs": [], "disclaimers": []}
+    elif not state.pending_entities.get("drug_names") and not entities["drug_names"]:
+        # No drug, ask for drug
+        state.awaiting_clarification = True
+        state.last_clarification_type = 'drug_name'
+        return {"answer_type": "clarification_needed", "conclusion": build_clarifying_question(state), "evidence_refs": [], "disclaimers": []}
+    
+    # If we have partial info, ask for the missing piece
+    state.awaiting_clarification = True
+    if not state.pending_intent:
+        state.last_clarification_type = 'intent'
+    else:
+        state.last_clarification_type = 'drug_name'
+    return {"answer_type": "clarification_needed", "conclusion": build_clarifying_question(state), "evidence_refs": [], "disclaimers": []}
+
+# Execute intent (deterministic handlers)
+def execute_intent(intent: str, entities: Dict[str, List[str]], kb: Dict) -> Dict[str, Any]:
+    if intent == "GENERIC_DRUG_SAFETY" and entities.get("drug_names"):
+        return get_generic_side_effects(entities["drug_names"][0])
+    elif intent == "DRUG_CLASS_INTERACTION" and entities.get("drug_names") and entities.get("drug_classes"):
+        return get_class_interaction(entities["drug_names"][0], entities["drug_classes"][0])
+    elif intent == "DRUG_VS_DRUG_INTERACTION" and len(entities.get("drug_names", [])) >= 2:
+        return get_ddi_interaction(entities["drug_names"][0], entities["drug_names"][1])
+    return {"answer_type": "unknown", "conclusion": "Unable to process", "evidence_refs": [], "disclaimers": []}
+
+# Reset state
+def reset_state(state: ConversationState):
+    state.pending_intent = None
+    state.pending_entities = {}
+    state.awaiting_clarification = False
+    state.last_clarification_type = None
+    state.resolved_drug_ids = []
+    state.resolved_product_info = None
 
 # LLM Query Parser Schema
 class QueryParseResult(BaseModel):
@@ -178,7 +334,11 @@ class DrugSearchRequest(BaseModel):
 
 class LLMSearchRequest(BaseModel):
     query: str = Field(..., example="What are the side effects of metformin?")
+    session_id: str = Field(..., description="Unique session identifier for conversation state")
     top_k: int = Field(5, ge=1, le=20, description="Number of results to return")
+
+# Global conversation states (in production, use Redis/database)
+conversation_states: Dict[str, ConversationState] = {}
 
 # -------------------------
 # Response Schema
@@ -285,14 +445,22 @@ def drug_search(payload: DrugSearchRequest):
 
 @app.post(
     "/llm/search",
-    summary="Search drug information using intent-based routing"
+    summary="Search drug information using intent-based routing with conversation state"
 )
 def llm_drug_search(payload: LLMSearchRequest):
     try:
-        # Parse query with LLM
-        parsed = parse_query_with_llm(payload.query)
+        # Get or create conversation state
+        if payload.session_id not in conversation_states:
+            conversation_states[payload.session_id] = ConversationState()
+        state = conversation_states[payload.session_id]
         
-        # Route to deterministic handler
+        # Try deterministic resolution first
+        result = update_state_and_maybe_execute(payload.query, state)
+        if result:
+            return result
+        
+        # Fallback to LLM parsing (for complex cases)
+        parsed = parse_query_with_llm(payload.query)
         result = route_query(parsed)
         
         # Clean for JSON
@@ -316,6 +484,6 @@ def llm_drug_search(payload: LLMSearchRequest):
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
-# Does aspirin interact with blood thinners?
-# What are the side effects of metformin?
-# Side effects of paracetamol?
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8003)
