@@ -144,7 +144,7 @@ def _format_doc_full(row: dict, db_row: Optional[dict]) -> str:
         add("DrugBank name", db_row.get("drugbank_name") or db_row.get("name"))
         add("Indication", db_row.get("indication"))
         add("Mechanism of action", db_row.get("mechanism-of-action"))
-        add("Pharmacodynamics", db_row.get("pharmacodynamics"))
+        # add("Pharmacodynamics", db_row.get("pharmacodynamics"))
         add("Toxicity", db_row.get("toxicity"))
         add("Food interaction", db_row.get("food-interaction"))
         add("Drug interaction", db_row.get("drug-interaction_description"))
@@ -210,7 +210,6 @@ def build_index(
     db_parquet: Path,
     index_dir: Path,
     embed_model: str,
-    max_rows: Optional[int],
     chunk_size: int,
     db_batch_size: int,
     use_db_cache: bool,
@@ -220,6 +219,8 @@ def build_index(
     chunk_chars: int,
     st_batch_size: int,
     st_threads: int,
+    start_chunk: int,
+    resume: bool,
 ) -> None:
     index_dir.mkdir(parents=True, exist_ok=True)
     index_path = index_dir / "index.faiss"
@@ -247,7 +248,8 @@ def build_index(
     total_rows = 0
     chunk_index = 0
     index = None
-    meta_file = meta_path.open("w", encoding="utf-8")
+    meta_file_mode = "a" if resume else "w"
+    meta_file = meta_path.open(meta_file_mode, encoding="utf-8")
     total_source_rows = len(pd.read_csv(drugs_csv, low_memory=False))
     total_chunks = (total_source_rows + chunk_size - 1) // chunk_size
     print(f"[index] total_source_rows={total_source_rows} total_chunks={total_chunks}")
@@ -255,6 +257,11 @@ def build_index(
     row_iter = pd.read_csv(drugs_csv, low_memory=False, chunksize=chunk_size)
     st_model, st_device = _load_st_model(embed_model, st_threads)
     print(f"[index] device={st_device}")
+
+    if resume and index_path.exists():
+        index = faiss.read_index(str(index_path))
+        total_rows = int(index.ntotal)
+        print(f"[index] resume index_rows={total_rows}")
 
     db_cache: Optional[Dict[str, dict]] = None
     if not skip_db and use_db_cache and dataset is not None:
@@ -265,14 +272,8 @@ def build_index(
             chunk_index += 1
             if chunk.empty:
                 continue
-            if max_rows is not None and total_rows >= max_rows:
-                break
-            if max_rows is not None:
-                remaining = max_rows - total_rows
-                if remaining <= 0:
-                    break
-                if len(chunk) > remaining:
-                    chunk = chunk.iloc[:remaining].copy()
+            if chunk_index < start_chunk:
+                continue
 
             ids = (
                 chunk.get("drugbank_id", pd.Series(dtype=str))
@@ -366,7 +367,6 @@ def run_indexer(
     db_parquet: Path = DEFAULT_DB_PARQUET,
     index_dir: Path = DEFAULT_INDEX_DIR,
     embed_model: str = DEFAULT_EMBED_MODEL,
-    max_rows: Optional[int] = 20000,
     chunk_size: int = 500,
     db_batch_size: int = 200,
     use_db_cache: bool = True,
@@ -376,13 +376,14 @@ def run_indexer(
     chunk_chars: int = 5000,
     st_batch_size: int = DEFAULT_ST_BATCH_SIZE,
     st_threads: int = DEFAULT_ST_THREADS,
+    start_chunk: int = 1,
+    resume: bool = False,
 ) -> None:
     build_index(
         Path(drugs_csv),
         Path(db_parquet),
         Path(index_dir),
         embed_model,
-        max_rows,
         chunk_size,
         db_batch_size,
         use_db_cache,
@@ -392,6 +393,8 @@ def run_indexer(
         chunk_chars,
         st_batch_size,
         st_threads,
+        start_chunk,
+        resume,
     )
 
-run_indexer()
+run_indexer(start_chunk=3, resume=True)

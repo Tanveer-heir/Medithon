@@ -27,7 +27,10 @@ app.add_middleware(
 # Request Schema
 # -------------------------
 class DrugRecommendationRequest(BaseModel):
-    condition_query: Optional[str] = Field(None, example="hypertension")
+    condition_queries: Optional[List[str]] = Field(
+        default_factory=list,
+        example=["hypertension", "diabetes"]
+    )
     current_meds: Optional[List[str]] = Field(default_factory=list, example=["Metformin"])
     patient_flags: Optional[Dict[str, bool]] = Field(
         default_factory=dict,
@@ -59,14 +62,18 @@ class DrugSearchRequest(BaseModel):
 # -------------------------
 # Response Schema
 # -------------------------
-class DrugRecommendationResponse(BaseModel):
-    drug_id: int
-    drug_name: Optional[str]
-    brand_name: Optional[str]
-    price_inr: Optional[float]
-    safety: str
-    safety_notes: Optional[str]
-    score: float
+# class DrugRecommendationResponse(BaseModel):
+#     drug_id: int
+#     drug_name: Optional[str]
+#     brand_name: Optional[str]
+#     price_inr: Optional[float]
+#     active_ingredients: Optional[List[str]]
+#     uses: Optional[List[str]]
+#     substitutes: Optional[List[str]]
+#     medicine_desc: Optional[str]
+#     manufacturer: Optional[str]
+#     safety: str
+#     score: float
 
 
 # -------------------------
@@ -82,13 +89,12 @@ def health():
 # -------------------------
 @app.post(
     "/recommend",
-    response_model=List[DrugRecommendationResponse],
     summary="Get drug recommendations"
 )
 def recommend_drugs(payload: DrugRecommendationRequest):
     try:
         df: pd.DataFrame = recommend_drugs_exhaustive(
-            condition_query=payload.condition_query,
+            condition_queries=payload.condition_queries,
             current_meds=payload.current_meds,
             patient_flags=payload.patient_flags,
             avoid_side_effect_terms=payload.avoid_side_effect_terms,
@@ -97,12 +103,33 @@ def recommend_drugs(payload: DrugRecommendationRequest):
             top_k=payload.top_k,
             safety_filter=payload.safety_filter,
         )
-
+        
         if df.empty:
             return []
 
-        # Convert DataFrame → JSON-friendly output
-        return df.to_dict(orient="records")
+        # Convert DataFrame → JSON-friendly output with NaN handling
+        result = df.to_dict(orient="records")
+        
+        # Handle NaN values and complex types for JSON serialization
+        def clean_for_json(obj):
+            if isinstance(obj, dict):
+                return {k: clean_for_json(v) for k, v in obj.items()}
+            elif isinstance(obj, list):
+                return [clean_for_json(item) for item in obj]
+            elif pd.isna(obj):
+                return None
+            elif isinstance(obj, (int, float)) and (obj != obj):  # Check for NaN
+                return None
+            else:
+                return obj
+        
+        return [clean_for_json(item) for item in result]
+
+    except Exception as e:
+        print(f"Error in recommend_drugs: {e}")
+        import traceback
+        traceback.print_exc()
+        raise
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

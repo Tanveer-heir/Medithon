@@ -1,7 +1,8 @@
-import { useState, useRef } from 'react'
+import { useState, useRef, useCallback } from 'react'
 import Header from '../components/Header'
 import SearchBar from '../components/SearchBar'
 import PatientCard from '../components/PatientCard'
+import DrugDetails from '../components/DrugDetails'
 import ChatContainer from '../components/chat/ChatContainer'
 import GlowAccent from '../components/GlowAccent'
 import SegmentedToggle from '../components/SegmentedToggle'
@@ -12,7 +13,76 @@ import SegmentedToggle from '../components/SegmentedToggle'
  */
 export default function Home() {
   const [detailsView, setDetailsView] = useState('patient')
+  const [recommendations, setRecommendations] = useState([])
+  const [recommendationError, setRecommendationError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
   const patientCardRef = useRef(null)
+  const drugDetailsRef = useRef(null)
+
+  const handleGetRecommendations = useCallback(async (formData) => {
+    console.log('handleGetRecommendations called with:', formData)
+    const { primaryCondition, sideEffects, existingDrugs, contraIndications } = formData
+
+    if (!primaryCondition || primaryCondition.length === 0) {
+      console.log('No primary conditions selected')
+      setRecommendationError('Select at least one primary condition to continue.')
+      setRecommendations([])
+      return
+    }
+
+    console.log('Validation passed, making API call')
+    // Map contraindications to patient_flags (true/false)
+    const patientFlags = (contraIndications || []).reduce((acc, flag) => {
+      acc[flag] = true
+      return acc
+    }, {})
+
+    // Omit age and sex from payload
+    const payload = {
+      condition_queries: primaryCondition || [],
+      current_meds: existingDrugs ? [existingDrugs] : [],
+      patient_flags: patientFlags,
+      avoid_side_effect_terms: sideEffects || [],
+      constraints: {},
+      max_price_inr: 500,
+      top_k: 5,
+      safety_filter: "exclude_avoid",
+    }
+    console.log('Sending /recommend payload:', payload)
+
+    const baseUrl = import.meta.env.VITE_API_BASE_URL || '/api'
+
+    setIsSubmitting(true)
+    setRecommendationError('')
+    setRecommendations([])
+
+    try {
+      console.log('Making fetch request to:', `${baseUrl}/recommend`)
+      const response = await fetch(`${baseUrl}/recommend`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+
+      console.log('Response status:', response.status)
+      if (!response.ok) {
+        const errorBody = await response.json().catch(() => ({}))
+        const message = errorBody.detail || 'Failed to fetch recommendations.'
+        throw new Error(message)
+      }
+
+      const data = await response.json()
+      console.log('Received /recommend response:', data)
+      setRecommendations(Array.isArray(data) ? data : [])
+      // Automatically navigate to medicine details
+      setDetailsView('medicine')
+    } catch (err) {
+      console.log('Error in API call:', err)
+      setRecommendationError(err instanceof Error ? err.message : 'Failed to fetch recommendations.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }, [])
 
   return (
     <div className="min-h-screen flex flex-col bg-dark-bg bg-dark-gradient relative">
@@ -49,21 +119,42 @@ export default function Home() {
           {/* Left half: card at geometric midpoint, vertically centered */}
           <div className="w-full sm:w-1/2 sm:min-w-0 sm:flex-shrink-0 flex items-center justify-center py-4 sm:py-6 overflow-visible relative">
             <div className="absolute inset-0 bg-gradient-to-r from-transparent via-dark-bg/30 to-transparent pointer-events-none" aria-hidden="true" />
-            <div className="relative z-10 w-full max-w-md px-4 sm:px-0 flex flex-col items-stretch gap-1.5">
+            <div className="relative z-10 w-[448px] px-4 sm:px-0 flex flex-col items-stretch gap-4">
               <div className="-mt-10">
                 <SegmentedToggle value={detailsView} onChange={setDetailsView} />
               </div>
-              <PatientCard ref={patientCardRef} />
-              {detailsView === 'patient' && (
-                <div className="mt-3 w-full">
-                  <button
-                    type="button"
-                    onClick={() => patientCardRef.current?.resetForm?.()}
-                    className="w-full py-3 rounded-2xl bg-accent-teal text-white text-sm font-medium text-center shadow-[0_1px_0_rgba(255,255,255,0.08),0_4px_16px_rgba(0,0,0,0.12)] hover:bg-accent-emerald hover:shadow-[0_1px_0_rgba(255,255,255,0.1),0_6px_20px_rgba(0,0,0,0.16)] active:shadow-[inset_0_1px_2px_rgba(0,0,0,0.2),0_2px_8px_rgba(0,0,0,0.08)] transition-[box-shadow,background-color] duration-300 ease-in-out focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-teal/25 focus-visible:ring-offset-2 focus-visible:ring-offset-dark-bg"
-                  >
-                    Submit
-                  </button>
-                </div>
+              {detailsView === 'patient' ? (
+                <>
+                  <PatientCard
+                    ref={patientCardRef}
+                    onGetRecommendations={handleGetRecommendations}
+                    recommendations={recommendations}
+                    recommendationError={recommendationError}
+                    isSubmitting={isSubmitting}
+                  />
+                  <div className="mt-3 w-full">
+                    <button
+                      type="button"
+                      onClick={() => patientCardRef.current?.resetForm?.()}
+                      className="w-full py-3 rounded-2xl bg-dark-surface text-white text-sm font-medium text-center shadow-[0_1px_0_rgba(255,255,255,0.06),0_4px_16px_rgba(0,0,0,0.12)] hover:bg-dark-card hover:shadow-[0_1px_0_rgba(255,255,255,0.08),0_6px_20px_rgba(0,0,0,0.16)] active:shadow-[inset_0_1px_2px_rgba(0,0,0,0.2),0_2px_8px_rgba(0,0,0,0.08)] transition-[box-shadow,background-color] duration-300 ease-in-out focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-teal/25 focus-visible:ring-offset-2 focus-visible:ring-offset-dark-bg"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <DrugDetails ref={drugDetailsRef} recommendations={recommendations} />
+                  <div className="mt-3 w-full">
+                    <button
+                      type="button"
+                      onClick={() => drugDetailsRef.current?.handleExport?.()}
+                      className="w-full py-3 rounded-2xl bg-dark-surface text-white text-sm font-medium text-center shadow-[0_1px_0_rgba(255,255,255,0.06),0_4px_16px_rgba(0,0,0,0.12)] hover:bg-dark-card hover:shadow-[0_1px_0_rgba(255,255,255,0.08),0_6px_20px_rgba(0,0,0,0.16)] active:shadow-[inset_0_1px_2px_rgba(0,0,0,0.2),0_2px_8px_rgba(0,0,0,0.08)] transition-[box-shadow,background-color] duration-300 ease-in-out focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-teal/25 focus-visible:ring-offset-2 focus-visible:ring-offset-dark-bg"
+                    >
+                      Export as JSON
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           </div>

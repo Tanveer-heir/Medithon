@@ -128,7 +128,10 @@ def _score_candidates(
 
     def _compute_score(drug_id: int) -> float:
         cond_norm = cond_counts.get(int(drug_id), 0) / max_cond
-        overlap_norm = overlap_counts.get(int(drug_id), 0) / max_overlap
+        try:
+            overlap_norm = overlap_counts.get(int(drug_id), 0) / max_overlap
+        except ZeroDivisionError:
+            overlap_norm = 0.0
         return round(0.7 * cond_norm + 0.3 * (1.0 - overlap_norm), 3)
 
     candidates["score"] = candidates["drug_id"].apply(_compute_score)
@@ -136,7 +139,7 @@ def _score_candidates(
 
 
 def recommend_drugs_exhaustive(
-    condition_query: Optional[str] = None,
+    condition_queries: Optional[List[str]] = None,
     current_meds: Optional[Iterable[str]] = None,
     patient_flags: Optional[Dict[str, bool]] = None,
     avoid_side_effect_terms: Optional[List[str]] = None,
@@ -166,8 +169,13 @@ def recommend_drugs_exhaustive(
 
     filtered = _apply_constraints(drugs_df, constraints)
 
-    if condition_query:
-        condition_ids = _get_condition_ids(conditions_df, condition_query)
+    if condition_queries:
+        all_condition_ids = set()
+        for query in condition_queries:
+            if query.strip():
+                ids = _get_condition_ids(conditions_df, query.strip())
+                all_condition_ids.update(ids)
+        condition_ids = list(all_condition_ids)
         condition_drug_ids = set(_condition_candidates(condition_ids, condition_drug_df))
         if condition_drug_ids:
             filtered = filtered[filtered["drug_id"].isin(condition_drug_ids)]
@@ -221,13 +229,57 @@ def recommend_drugs_exhaustive(
 
 
 if __name__ == "__main__":
+    # df = recommend_drugs_exhaustive(
+    #     condition_queries=["hypertension"],
+    #     current_meds=["Metformin"],
+    #     patient_flags={"pregnancy": True},
+    #     avoid_side_effect_terms=["nausea"],
+    #     constraints={"habit_forming": "no"},
+    #     max_price_inr=500,
+    #     top_k=5,
+    # )
     df = recommend_drugs_exhaustive(
-        condition_query="hypertension",
-        current_meds=["Metformin"],
-        patient_flags={"pregnancy": True},
-        avoid_side_effect_terms=["nausea"],
-        constraints={"habit_forming": "no"},
-        max_price_inr=500,
-        top_k=5,
+        condition_queries=["hypertension"],
     )
-    print(df.iloc[1])
+    print(df.head(5))
+
+"""
+drug_id                                                                        57723
+brand_name                                                                Dox Tablet
+drug_name                                                                        dox
+drugbank_id                                                                  DB01142
+manufacturer                                             Skymax Laboratories Pvt Ltd
+price_inr                                                                       17.5
+dosage_form                                                                   tablet
+pack_size                                                                       10.0
+pack_unit                                                                      strip
+num_active_ingredients                                                             1
+primary_ingredient                                                       Doxycycline
+primary_strength                                                                 NaN
+active_ingredients                 [{'name': 'Doxycycline', 'strength': None, 'fu...
+therapeutic_class                                                              other
+packaging_raw                                                    strip of 10 tablets
+manufacturer_raw                                         Skymax Laboratories Pvt Ltd
+chemical_class                                                         Tetracyclines
+habit_forming                                                                     No
+action_class                                                           Tetracyclines
+substitutes                        ['Doxygee Tablet', 'SK Dox Tablet', 'Doxy 24 T...
+side_effects                                      ['Vomiting', 'Nausea', 'Diarrhea']
+uses                               ['Treatment of Bacterial infections', 'Treatme...
+medicine_desc                                                                    NaN
+side_effects_desc_if_any                                                         NaN
+brand_name_normalized                                                     dox tablet
+HOW_TO_USE                         Take this medicine in the dose and duration as...
+HOW_WORKS                          Dox Tablet is an antibiotic. It stops bacteria...
+QUICK_TIPS                         Your doctor has prescribed Dox Tablet to cure ...
+SAFETY_ADVICE_TO_ALCOHOL           It is unsafe to consume alcohol with Dox Table...
+SAFETY_ADVICE_TO_PREGNANCY         Dox Tablet is unsafe to use during pregnancy a...
+SAFETY_ADVICE_TO_BREAST_FEEDING    Dox Tablet is probably safe to use during brea...
+SAFETY_ADVICE_TO_DRIVING           Dox Tablet may decrease alertness, affect your...
+SAFETY_ADVICE_TO_KIDNEY            Dox Tablet is safe to use in patients with kid...
+SAFETY_ADVICE_TO_LIVER             Dox Tablet is safe to use in patients with liv...
+normalized_name                                                           dox tablet
+safety                                                                          safe
+safety_notes
+score                                                                          0.767
+"""

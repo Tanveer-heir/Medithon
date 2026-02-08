@@ -29,3 +29,7 @@ src/data/main/llm_index/
 # Ignore node_modules
 node_modules/
 src/data/main/db.parquet.bak
+src/data/front_end_usage/brand_names.txt
+src/data/front_end_usage/conditions_list.txt
+src/data/front_end_usage/contraindications.txt
+src/data/front_end_usage/side_effects_list.txt
